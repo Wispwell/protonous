@@ -72,11 +72,34 @@ trace.stop_reason                      # what tracer.end got, or None
 trace.error                            # RunError(type, message, traceback) | None
 trace.started, trace.ended             # ended is None while running (or if killed)
 trace.usage                            # Usage summed over the run's steps
+trace.deltas                           # list[RequestDelta], one per step (below)
 s.usage                                # Usage summed over the whole session
 ```
 
 A session is loaded from one consistent snapshot, and steps that share a message
 share one `Message` object. For reading a session at a glance, see [cli](cli.md).
+
+## Request deltas
+
+Every step's request holds its whole window, so reading them in full repeats the
+same messages step after step. `request_delta(step, previous)` (and `trace.deltas`)
+gives what changed instead, against what the model had already seen: the previous
+request, then the previous step's reply and tool results.
+
+```python
+delta = trace.deltas[3]
+delta.added       # messages in this request the model hadn't seen
+delta.removed     # messages it had seen that this request dropped
+delta.config      # the config, if it changed (None otherwise)
+delta.tools       # the tool specs, if they changed (None otherwise)
+delta.empty       # nothing changed
+```
+
+A loop that only appends each step to its history has empty deltas after the first
+step, whose delta is its whole request. So what shows up is what the loop changed
+itself: an evicted turn, a refreshed state message, another config or toolset.
+Messages are compared as the model sees them (what is sent to the provider), so a
+message rebuilt with the same text is no change.
 
 ## Where the database lives
 

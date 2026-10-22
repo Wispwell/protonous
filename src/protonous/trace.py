@@ -19,6 +19,7 @@ with neither a stop reason nor an error is still running, or was killed outright
 from __future__ import annotations
 
 import traceback
+from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -26,14 +27,15 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any, Self
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from pydantic_core import to_jsonable_python
 
 from .client import OpenrouterConfig
 from .context import Message, ToolSpec, Usage
 from .errors import NotASessionError, TraceFormatError
 from .model import Request, Step
-from .store import DEFAULT_PATH, Document, Store, content_hash
+from .normalizers import normalize_in
+from .store import DEFAULT_PATH, Document, Store, content_hash, dumps
 
 MESSAGE, CONFIG, TOOL = "message", "config", "tool"  # object kinds
 
@@ -42,6 +44,63 @@ class RunError(BaseModel):
     type: str  # exception type name, e.g. "ProviderError", "KeyboardInterrupt"
     message: str
     traceback: str
+
+
+class RequestDelta(BaseModel):
+    """How a step's request differs from what the model had already seen: the
+    previous request, then the previous step's reply and tool results. A loop that
+    only appends each step to its history has empty deltas after the first step, so
+    what shows up is what the loop changed itself: an evicted turn, a refreshed state
+    message, another config or toolset. The first step's delta is its whole request.
+
+    Messages are compared as the model sees them, which is what gets sent to the
+    provider: a message rebuilt with the same text (a new timestamp, say) is no
+    change, and the same text sent twice counts twice."""
+
+    model_config = ConfigDict(frozen=True)
+
+    added: tuple[Message, ...] = ()  # in request order
+    removed: tuple[Message, ...] = ()  # in the order the model had seen them
+    config: OpenrouterConfig | None = None  # the step's config, if it changed
+    tools: tuple[ToolSpec, ...] | None = None  # the step's tool specs, if they changed
+
+    @property
+    def empty(self) -> bool:
+        return not (self.added or self.removed) and self.config is None and self.tools is None
+
+
+def request_delta(step: Step, previous: Step | None = None) -> RequestDelta:
+    """`step`'s request against what `previous` (the step before it in the run) left
+    the model having seen. Without `previous`, everything is new."""
+    request = step.request
+    if previous is None:
+        return RequestDelta(added=request.messages, config=request.config, tools=request.tools)
+    seen = (*previous.request.messages, *previous.messages)
+    left = Counter(_message_key(m) for m in seen)
+    added = []
+    for message in request.messages:
+        key = _message_key(message)
+        if left[key]:
+            left[key] -= 1
+        else:
+            added.append(message)
+    removed = []
+    for message in seen:
+        key = _message_key(message)
+        if left[key]:
+            left[key] -= 1
+            removed.append(message)
+    before = previous.request
+    return RequestDelta(
+        added=tuple(added),
+        removed=tuple(removed),
+        config=None if request.config == before.config else request.config,
+        tools=None if request.tools == before.tools else request.tools,
+    )
+
+
+def _message_key(message: Message) -> str:
+    return dumps(normalize_in([message]))
 
 
 class Trace(BaseModel):
@@ -58,6 +117,14 @@ class Trace(BaseModel):
     def usage(self) -> Usage:
         """Summed over the recorded steps (a failed run's partial reply isn't one)."""
         return sum((step.usage for step in self.steps), Usage())
+
+    @property
+    def deltas(self) -> list[RequestDelta]:
+        """Each step's request against the one before (see RequestDelta)."""
+        return [
+            request_delta(step, self.steps[i - 1] if i else None)
+            for i, step in enumerate(self.steps)
+        ]
 
 
 class SessionTrace(BaseModel):

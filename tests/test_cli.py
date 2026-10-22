@@ -27,8 +27,12 @@ def _session(root):
         Message(role=Role.TOOL, content="Error: unknown tool", tool_call_id="c2",
                 extras={"error": True}),
     )
-    tracer.step(Step(request=REQUEST, assistant=call, tool_results=results))
-    tracer.step(Step(request=REQUEST, assistant=Message(role=Role.ASSISTANT, content="x" * 500)))
+    first = Step(request=REQUEST, assistant=call, tool_results=results)
+    tracer.step(first)
+    # the loop appended the first step, then refreshed a state message
+    window = (Message(role=Role.SYSTEM, content="state: 2"), *first.messages)
+    request = REQUEST.model_copy(update={"messages": window})
+    tracer.step(Step(request=request, assistant=Message(role=Role.ASSISTANT, content="x" * 500)))
     session.tracer().error(ProviderError("HTTP 400: bad model", status_code=400))
     session.close()
 
@@ -47,6 +51,9 @@ def test_replay_prints_runs_and_events(tmp_path, capsys):
     assert '  [0] add({"a":1,"b":2}) → 3' in out
     assert "  [0] nope({}) ✗ Error: unknown tool" in out
     assert "Traceback" not in out
+    assert "  [0] request: model x · tools: (none)" in out
+    assert "  [1] request: +1 -0 message(s)" in out
+    assert "  [1]   + system: state: 2" not in out  # message lists only with --full
     says = next(line for line in out.splitlines() if "[1] says:" in line)
     assert len(says) == 160 and says.endswith("…")
 
@@ -56,6 +63,7 @@ def test_replay_full_does_not_cut_and_shows_tracebacks(tmp_path, capsys):
     main(["replay", "s1", "--db", str(tmp_path / DB), "--full"])
     out = capsys.readouterr().out
     assert "x" * 500 in out
+    assert "  [1]   + system: state: 2" in out
     assert "  Traceback" in out or "  protonous.errors.ProviderError" in out
 
 

@@ -35,7 +35,16 @@ from .layers import ContextWindow, Layer, SingleMessageLayer, SlidingWindowLayer
 from .model import Model, ReplyStream, Request, Step
 from .settings import Settings, get_settings
 from .tools import Tool, Toolbox, run_tools, tool
-from .trace import RunError, Session, SessionTrace, Trace, Tracer, load_session
+from .trace import (
+    RequestDelta,
+    RunError,
+    Session,
+    SessionTrace,
+    Trace,
+    Tracer,
+    load_session,
+    request_delta,
+)
 
 __version__ = "0.1.0"
 
@@ -55,6 +64,7 @@ __all__ = [
     "ReasoningDetail",
     "ReplyStream",
     "Request",
+    "RequestDelta",
     "Role",
     "RunError",
     "Session",
@@ -81,6 +91,7 @@ __all__ = [
     "collect",
     "get_settings",
     "load_session",
+    "request_delta",
     "run_tools",
     "tool",
 ]

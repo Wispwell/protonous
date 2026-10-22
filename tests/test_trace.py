@@ -9,11 +9,12 @@ from protonous.client import OpenrouterConfig
 from protonous.context import Message, ReasoningDetail, Role, ToolCall, Usage
 from protonous.errors import NotASessionError, ProviderError, SessionExistsError
 from protonous.layers import ContextWindow, SlidingWindowLayer, StaticLayer
-from protonous.model import Step
+from protonous.model import Request, Step
 from protonous.tools import Tool
-from protonous.trace import Session, load_session
+from protonous.trace import Session, load_session, request_delta
 
 SYSTEM = Message(role=Role.SYSTEM, content="sys")
+CONFIG = OpenrouterConfig(model="x")
 
 
 class AddArgs(BaseModel):
@@ -288,3 +289,81 @@ async def test_a_bug_in_a_tool_fails_the_run_and_is_recorded(tmp_path):
             await agent(model_for(ScriptedClient(_call_reply())), window, history, box, tracer=tracer)
     trace = load_session("s", db=db).runs[tracer.id]
     assert trace.error.type == "ZeroDivisionError" and trace.steps == []
+
+
+# -- request deltas ------------------------------------------------------------------
+
+
+def _user(text):
+    return Message(role=Role.USER, content=text)
+
+
+def _step(messages, reply="ok", *, config=CONFIG, tools=()):
+    return Step(
+        request=Request(messages=tuple(messages), config=config, tools=tools),
+        assistant=_done(reply),
+    )
+
+
+def test_the_first_delta_is_the_whole_request():
+    step = _step([SYSTEM, _user("go")], tools=(ADD.spec,))
+    delta = request_delta(step)
+    assert delta.added == (SYSTEM, step.request.messages[1]) and delta.removed == ()
+    assert delta.config == CONFIG and delta.tools == (ADD.spec,)
+
+
+async def test_a_loop_that_only_appends_has_empty_deltas():
+    window, history = _setup()
+    steps, _ = await agent(
+        model_for(ScriptedClient(_call_reply(), _call_reply(), _done())), window, history, [ADD]
+    )
+    deltas = [request_delta(s, steps[i - 1] if i else None) for i, s in enumerate(steps)]
+    assert not deltas[0].empty and all(d.empty for d in deltas[1:])
+
+
+def test_an_eviction_shows_as_removed_messages():
+    first = _step([SYSTEM, _user("a")], reply="ra")
+    # the loop appended first's reply and a new question, then evicted the oldest turn
+    second = _step([SYSTEM, first.assistant, _user("b")])
+    delta = request_delta(second, first)
+    assert [m.content for m in delta.added] == ["b"]
+    assert [m.content for m in delta.removed] == ["a"]
+
+
+def test_a_rebuilt_message_with_the_same_text_is_no_change():
+    first = _step([SYSTEM, Message(role=Role.SYSTEM, content="state: 1")])
+    same = Message(role=Role.SYSTEM, content="state: 1")  # a new object, a new timestamp
+    assert same != first.request.messages[1]
+    assert request_delta(_step([SYSTEM, same, first.assistant]), first).empty
+    changed = Message(role=Role.SYSTEM, content="state: 2")
+    delta = request_delta(_step([SYSTEM, changed, first.assistant]), first)
+    assert delta.added == (changed,) and [m.content for m in delta.removed] == ["state: 1"]
+
+
+def test_repeated_text_counts_each_time():
+    hi = _user("hi")
+    first = _step([hi])
+    second = _step([hi, first.assistant, _user("hi")])  # the user said it again
+    assert [m.content for m in request_delta(second, first).added] == ["hi"]
+
+
+def test_config_and_tools_show_only_when_they_change():
+    first = _step([SYSTEM], tools=(ADD.spec,))
+    same = _step([SYSTEM, first.assistant], tools=(ADD.spec,))
+    assert request_delta(same, first).empty
+    other = _step([SYSTEM, first.assistant], config=OpenrouterConfig(model="y"), tools=())
+    delta = request_delta(other, first)
+    assert delta.config.model == "y" and delta.tools == () and not delta.added
+
+
+async def test_a_loaded_trace_has_its_deltas(tmp_path):
+    db = tmp_path / "t.db"
+    window, history = _setup()
+    with Session.create("s", db=db) as session:
+        tracer = session.tracer()
+        steps, _ = await agent(
+            model_for(ScriptedClient(_call_reply(), _done())), window, history, [ADD],
+            tracer=tracer,
+        )
+    trace = load_session("s", db=db).runs[tracer.id]
+    assert trace.deltas == [request_delta(steps[0]), request_delta(steps[1], steps[0])]
