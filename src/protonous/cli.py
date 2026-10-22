@@ -19,8 +19,9 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from .context import Step, Usage
+from .context import Usage
 from .errors import ProtonousError
+from .model import Step
 from .trace import (
     ERRORS_FILE,
     RunEnded,

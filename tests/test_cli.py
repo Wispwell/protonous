@@ -1,6 +1,9 @@
+from fakes import REQUEST
+
 from protonous.cli import main
-from protonous.context import Message, Role, Step, ToolCall, Usage
+from protonous.context import Message, Role, ToolCall, Usage
 from protonous.errors import ProviderError
+from protonous.model import Step
 from protonous.trace import Session
 
 
@@ -22,8 +25,8 @@ def _session(root):
         Message(role=Role.TOOL, content="Error: unknown tool", tool_call_id="c2",
                 extras={"error": True}),
     )
-    tracer.step(Step(assistant=call, tool_results=results))
-    tracer.step(Step(assistant=Message(role=Role.ASSISTANT, content="x" * 500)))
+    tracer.step(Step(request=REQUEST, assistant=call, tool_results=results))
+    tracer.step(Step(request=REQUEST, assistant=Message(role=Role.ASSISTANT, content="x" * 500)))
     session.tracer().error(ProviderError("HTTP 400: bad model", status_code=400))
     return session
 

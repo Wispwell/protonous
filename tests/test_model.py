@@ -1,7 +1,7 @@
 import pytest
 from fakes import FailingClient, ScriptedClient, agent, model_for
 
-from protonous.context import Message, Role, ToolCall
+from protonous.context import Message, Role, ToolCall, Usage
 from protonous.errors import (
     ProviderError,
     StreamIncompleteError,
@@ -172,6 +172,41 @@ async def test_tool_errors_come_back_as_results():
     step = await model_for(client).step(window, [add])
     assert step.tool_results[0].content.startswith("Error: unknown tool")
     assert step.tool_results[0].extras == {"error": True}
+
+
+async def test_step_usage_is_the_replys():
+    window, _ = _setup()
+    reply = _say("x").model_copy(update={"usage": Usage(total_tokens=5)})
+    assert (await model_for(ScriptedClient(reply)).step(window)).usage.total_tokens == 5
+    assert (await model_for(ScriptedClient(_say("x"))).step(window)).usage == Usage()
+
+
+async def test_step_records_its_request():
+    window, _ = _setup()
+    model = model_for(ScriptedClient(_say("done")))
+    step = await model.step(window, [add])
+    assert [m.content for m in step.request.messages] == ["sys", "go"]
+    assert step.request.config == model.config
+    assert step.request.tools == (add.spec,)
+
+
+async def test_the_window_is_read_once_when_the_stream_is_created():
+    window, history = _setup()
+    client = ScriptedClient(_say("done"))
+    stream = model_for(client).stream(window)
+    history.add(Message(role=Role.USER, content="late"))  # before the first read
+    step = await stream.step()
+    assert client.seen[0][0] == ["sys", "go"]  # what was sent...
+    assert [m.content for m in step.request.messages] == ["sys", "go"]  # ...is what's recorded
+
+
+async def test_the_request_keeps_the_config_it_was_sent_with():
+    window, _ = _setup()
+    model = model_for(ScriptedClient(_say("done")))
+    model.config.max_tokens = 10
+    step = await model.step(window)
+    model.config.max_tokens = 99
+    assert step.request.config.max_tokens == 10
 
 
 async def test_step_accepts_a_toolbox_and_rejects_duplicate_names():

@@ -2,11 +2,11 @@ import asyncio
 import json
 
 import pytest
-from fakes import FailingClient, ScriptedClient, agent, model_for
+from fakes import REQUEST, FailingClient, ScriptedClient, agent, model_for
 from pydantic import BaseModel
 
 from protonous.client import OpenrouterConfig
-from protonous.context import Message, ReasoningDetail, Role, Step, ToolCall
+from protonous.context import Message, ReasoningDetail, Role, ToolCall
 from protonous.errors import (
     ConfigurationError,
     NotASessionError,
@@ -15,6 +15,7 @@ from protonous.errors import (
     SessionExistsError,
 )
 from protonous.layers import ContextWindow, SlidingWindowLayer, StaticLayer
+from protonous.model import Step
 from protonous.tools import Tool
 from protonous.trace import Session, Tracer, load_session, load_trace
 
@@ -152,7 +153,7 @@ async def test_recorded_steps_survive_a_later_failure(tmp_path):
 
 def test_standalone_tracer_without_session(tmp_path):
     tracer = Tracer(tmp_path / "solo.jsonl", {"note": "manual"})
-    step = Step(assistant=_done("hi"))
+    step = Step(request=REQUEST, assistant=_done("hi"))
     tracer.step(step)
     tracer.end("done")
     trace = load_trace(tmp_path / "solo.jsonl")
@@ -251,7 +252,7 @@ def test_unmodelled_reasoning_fields_survive_a_trace(tmp_path):
         reasoning_details=(ReasoningDetail(type="reasoning.text", text="hm", provider_hint=7),),
     )
     tracer = Tracer(tmp_path / "r.jsonl")
-    tracer.step(Step(assistant=reply))
+    tracer.step(Step(request=REQUEST, assistant=reply))
     loaded = load_trace(tmp_path / "r.jsonl").steps[0].assistant.reasoning_details[0]
     assert loaded.model_extra == {"provider_hint": 7}
 

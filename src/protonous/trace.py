@@ -31,7 +31,7 @@ from typing import Any
 from pydantic import BaseModel
 from pydantic_core import to_jsonable_python
 
-from .context import Step, Usage
+from .context import Usage
 from .errors import (
     ConfigurationError,
     NotASessionError,
@@ -39,6 +39,7 @@ from .errors import (
     SessionExistsError,
     TraceFormatError,
 )
+from .model import Step
 
 SESSION_FILE = "session.json"
 ERRORS_FILE = "errors.jsonl"

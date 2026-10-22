@@ -1,6 +1,6 @@
 """The only code that speaks an OpenAI/OpenRouter shape.
 
-- normalize_in:       our ContextWindow -> the SDK `messages` list (pure flatten).
+- normalize_in:       our messages -> the SDK `messages` list (pure mapping).
 - normalize_tools:    our ToolSpecs -> the SDK `tools` list.
 - normalize_chunk:    one streaming SDK delta -> our MessageChunk.
 
@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from .context import (
+    Message,
     MessageChunk,
     ReasoningDetail,
     Role,
@@ -22,14 +23,13 @@ from .context import (
     ToolSpec,
     Usage,
 )
-from .layers import ContextWindow
 
 
-def normalize_in(context: ContextWindow) -> list[dict[str, Any]]:
-    """Flatten the window (layers in order, messages in order) into SDK messages.
-    Every assistant message carries its reasoning back out."""
-    messages: list[dict[str, Any]] = []
-    for msg in context.view():
+def normalize_in(messages: Sequence[Message]) -> list[dict[str, Any]]:
+    """Map messages, in order, to SDK messages. Every assistant message carries its
+    reasoning back out."""
+    out: list[dict[str, Any]] = []
+    for msg in messages:
         entry: dict[str, Any] = {"role": msg.role.value, "content": msg.content}
         if msg.role is Role.ASSISTANT and msg.tool_calls:
             entry["tool_calls"] = [
@@ -49,8 +49,8 @@ def normalize_in(context: ContextWindow) -> list[dict[str, Any]]:
                 entry["reasoning"] = msg.reasoning
         if msg.role is Role.TOOL and msg.tool_call_id is not None:
             entry["tool_call_id"] = msg.tool_call_id
-        messages.append(entry)
-    return messages
+        out.append(entry)
+    return out
 
 
 def normalize_tools(specs: Sequence[ToolSpec]) -> list[dict[str, Any]]:

@@ -93,6 +93,6 @@ run actually consumed.
 ## Provider shape
 
 `normalizers.py` is the only code that speaks the OpenAI/OpenRouter wire format:
-`normalize_in` (window → messages), `normalize_tools` (specs → tools),
+`normalize_in` (messages → SDK messages), `normalize_tools` (specs → tools),
 and `normalize_chunk` (a streamed provider chunk → `MessageChunk`). Everything else
 works with protonous types only.

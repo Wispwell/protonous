@@ -3,6 +3,7 @@
     model = Model(OpenrouterClient(get_settings()), OpenrouterConfig(model="..."))
     reply = await model.call(window, tools)    # one streamed call -> Message
     step = await model.step(window, tools)     # the call plus its tool calls -> Step
+    step.request                               # what the call sent: messages, config, tools
 
     async with model.stream(window, tools) as stream:   # the same call, chunk by chunk
         async for chunk in stream:
@@ -10,8 +11,10 @@
         step = await stream.step()
 
 None of them touches the window: what goes into it, when, and what gets evicted is
-the caller's loop. The only check is on the request itself: tool calls in the
-window must be paired with their results (ToolPairingError otherwise).
+the caller's loop. The window is read once, when the stream is created; that view is
+what gets sent, and what the Request records. The only check is on the request
+itself: tool calls in it must be paired with their results (ToolPairingError
+otherwise).
 """
 from __future__ import annotations
 
@@ -19,11 +22,46 @@ from collections.abc import Sequence
 from types import TracebackType
 from typing import Literal, Self
 
+from pydantic import BaseModel, ConfigDict
+
 from .client import OpenrouterClient, OpenrouterConfig
-from .context import Message, MessageChunk, Step, check_pairing
+from .context import Message, MessageChunk, ToolSpec, Usage, check_pairing
 from .errors import StreamIncompleteError
 from .layers import ContextWindow
 from .tools import Tool, run_tools
+
+
+class Request(BaseModel):
+    """What one model call sent: the window's messages as read when the stream was
+    created, a copy of the config, and the specs of the tools offered."""
+
+    model_config = ConfigDict(frozen=True)
+
+    messages: tuple[Message, ...]
+    config: OpenrouterConfig
+    tools: tuple[ToolSpec, ...] = ()
+
+
+class Step(BaseModel):
+    """One turn: the request, the model's reply, and the results of its tool calls,
+    in call order. `tool_results` is empty when the model answered without calling
+    tools."""
+
+    model_config = ConfigDict(frozen=True)
+
+    request: Request
+    assistant: Message
+    tool_results: tuple[Message, ...] = ()
+
+    @property
+    def messages(self) -> tuple[Message, ...]:
+        """The reply followed by its tool results: what to add to a history."""
+        return (self.assistant, *self.tool_results)
+
+    @property
+    def usage(self) -> Usage:
+        """What this step's model call consumed (empty if the provider reported none)."""
+        return self.assistant.usage or Usage()
 
 
 class Model:
@@ -50,7 +88,8 @@ class Model:
 class ReplyStream:
     """One model call, read chunk by chunk.
 
-    Iterate it for the chunks as they arrive (content, reasoning and tool-call
+    `request` is what the call sends, fixed when the stream is created. Iterate it
+    for the chunks as they arrive (content, reasoning and tool-call
     fragments); then `reply` is the assembled Message and `await step()` runs its
     tool calls. `collect()` and `step()` read whatever hasn't been read yet, so they
     work without iterating at all.
@@ -62,10 +101,16 @@ class ReplyStream:
     """
 
     def __init__(self, model: Model, window: ContextWindow, tools: Sequence[Tool]) -> None:
-        check_pairing(window.view())
+        self.request = Request(
+            messages=tuple(window.view()),
+            config=model.config.model_copy(deep=True),  # later config edits don't reach it
+            tools=tuple(tool.spec for tool in tools),
+        )
+        check_pairing(self.request.messages)
         self._tools = tools
-        specs = [tool.spec for tool in tools] or None
-        self._chunks = model.client.stream(window, model.config, specs)
+        self._chunks = model.client.stream(
+            self.request.messages, self.request.config, self.request.tools or None
+        )
         self._acc = MessageChunk()
         self._state: Literal["open", "done", "failed", "closed"] = "open"
         self._reply: Message | None = None
@@ -104,7 +149,11 @@ class ReplyStream:
     async def step(self) -> Step:
         """Read the rest of the stream, then run the reply's tool calls in order."""
         reply = await self.collect()
-        return Step(assistant=reply, tool_results=await run_tools(self._tools, reply))
+        return Step(
+            request=self.request,
+            assistant=reply,
+            tool_results=await run_tools(self._tools, reply),
+        )
 
     async def aclose(self) -> None:
         """Stop reading and close the connection. Without a finished stream there is

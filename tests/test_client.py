@@ -8,14 +8,13 @@ import pytest
 from protonous.client import OpenrouterClient, OpenrouterConfig, collect
 from protonous.context import Message, Role, ToolSpec
 from protonous.errors import ProtonousError, ProviderError
-from protonous.layers import ContextWindow, StaticLayer
 from protonous.settings import Settings
 
 CONFIG = OpenrouterConfig(model="x")
 
 
 def _ctx():
-    return ContextWindow(layers=[StaticLayer([Message(role=Role.USER, content="hi")])])
+    return [Message(role=Role.USER, content="hi")]
 
 
 def _delta(**kw):

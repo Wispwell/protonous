@@ -1,4 +1,5 @@
 import pytest
+from fakes import REQUEST
 
 from protonous import Message, NotASessionError, ProviderError, Role, Session, Step, ToolCall, Usage
 from protonous.cli import follow, main
@@ -13,7 +14,7 @@ from protonous.trace import (
 
 
 def _step(text, usage=None):
-    return Step(assistant=Message(role=Role.ASSISTANT, content=text, usage=usage))
+    return Step(request=REQUEST, assistant=Message(role=Role.ASSISTANT, content=text, usage=usage))
 
 
 def test_poll_returns_only_what_is_new(tmp_path):
@@ -80,7 +81,7 @@ def test_follow_prints_events_as_runs_write_them(tmp_path):
         tool_calls=(ToolCall(id="c1", function_name="add", function_arguments='{"a":1,"b":2}'),),
         usage=Usage(prompt_tokens=100, completion_tokens=10, total_tokens=110, cost=0.001),
     )
-    first.step(Step(assistant=call, tool_results=(
+    first.step(Step(request=REQUEST, assistant=call, tool_results=(
         Message(role=Role.TOOL, content="3", tool_call_id="c1"),)))
 
     # between polls, the "running" agents write more: first finishes, a second starts

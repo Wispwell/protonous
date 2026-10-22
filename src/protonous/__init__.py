@@ -13,7 +13,6 @@ from .context import (
     MessageChunk,
     ReasoningDetail,
     Role,
-    Step,
     ToolCall,
     ToolSpec,
     Usage,
@@ -34,7 +33,7 @@ from .errors import (
     TraceFormatError,
 )
 from .layers import ContextWindow, Layer, SingleMessageLayer, SlidingWindowLayer, StaticLayer
-from .model import Model, ReplyStream
+from .model import Model, ReplyStream, Request, Step
 from .settings import Settings, get_settings
 from .tools import Tool, Toolbox, run_tools, tool
 from .trace import (
@@ -72,6 +71,7 @@ __all__ = [
     "ProviderError",
     "ReasoningDetail",
     "ReplyStream",
+    "Request",
     "Role",
     "RunEnded",
     "RunError",

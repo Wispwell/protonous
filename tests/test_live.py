@@ -41,7 +41,7 @@ def _config() -> OpenrouterConfig:
 
 
 async def test_live_complete():
-    msg = await _client().complete(_ctx(), _config())
+    msg = await _client().complete(_ctx().view(), _config())
     assert msg.role is Role.ASSISTANT
     assert msg.content and msg.content.strip()
     assert msg.usage is not None
@@ -51,7 +51,7 @@ async def test_live_complete():
 
 
 async def test_live_stream_collect():
-    msg = await collect(_client().stream(_ctx(), _config()))
+    msg = await collect(_client().stream(_ctx().view(), _config()))
     assert msg.role is Role.ASSISTANT
     assert msg.content and msg.content.strip()
 

@@ -4,9 +4,8 @@ Streaming is the only transport: `stream()` yields MessageChunks, and `complete(
 is `collect(stream())`. A stream that fails partway, or ends before the response
 finished, raises ProviderError; it never yields a silently truncated message.
 
-The client is agent-agnostic: it takes a ContextWindow (plus optional ToolSpecs, which
-it declares but never executes) and returns our Message /
-MessageChunk. All provider-shaped mapping lives in normalizers. Folding a stream is
+The client is agent-agnostic: it takes messages (plus optional ToolSpecs, which it
+declares but never executes) and returns our Message / MessageChunk. All provider-shaped mapping lives in normalizers. Folding a stream is
 the caller's job (via MessageChunk `+`); `collect()` is the convenience for when
 per-chunk access isn't needed.
 """
@@ -20,7 +19,6 @@ from pydantic import BaseModel
 
 from .context import Message, MessageChunk, ToolSpec
 from .errors import ProviderError
-from .layers import ContextWindow
 from .normalizers import normalize_chunk, normalize_in, normalize_tools
 from .settings import Settings
 
@@ -68,12 +66,12 @@ class OpenrouterConfig(BaseModel):
         return params
 
 
-def _messages(context: ContextWindow) -> list[ChatCompletionMessageParam]:
+def _messages(messages: Sequence[Message]) -> list[ChatCompletionMessageParam]:
     # Our messages carry OpenRouter extensions (reasoning, reasoning_details) that the
     # SDK's TypedDicts don't model; the SDK sends them through unchanged.
     return cast(
         "list[ChatCompletionMessageParam]",
-        normalize_in(context),
+        normalize_in(messages),
     )
 
 
@@ -125,22 +123,22 @@ class OpenrouterClient:
 
     async def complete(
         self,
-        context: ContextWindow,
+        messages: Sequence[Message],
         config: OpenrouterConfig,
         tools: Sequence[ToolSpec] | None = None,
     ) -> Message:
         """The whole response as one Message (a collected stream)."""
-        return await collect(self.stream(context, config, tools))
+        return await collect(self.stream(messages, config, tools))
 
     async def stream(
         self,
-        context: ContextWindow,
+        messages: Sequence[Message],
         config: OpenrouterConfig,
         tools: Sequence[ToolSpec] | None = None,
     ) -> AsyncGenerator[MessageChunk]:
         try:
             response = await self._client.chat.completions.create(
-                messages=_messages(context),
+                messages=_messages(messages),
                 stream=True,
                 stream_options={"include_usage": True},
                 **_request(config, tools),

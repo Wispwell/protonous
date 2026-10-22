@@ -18,7 +18,6 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
-from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -129,7 +128,6 @@ class Message(BaseModel):
 
     role: Role
     content: str | None
-    id: str = Field(default_factory=lambda: str(uuid4()))
     provider_id: str | None = None
     timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
     usage: Usage | None = None  # set on assistant replies
@@ -269,26 +267,6 @@ class ToolSpec(BaseModel):
     parameters: dict[str, Any] = Field(
         default_factory=lambda: {"type": "object", "properties": {}}
     )
-
-
-class Step(BaseModel):
-    """One turn: the model's reply and the results of its tool calls, in call order.
-    `tool_results` is empty when the model answered without calling tools."""
-
-    model_config = ConfigDict(frozen=True)
-
-    assistant: Message
-    tool_results: tuple[Message, ...] = ()
-
-    @property
-    def messages(self) -> tuple[Message, ...]:
-        """The reply followed by its tool results: what to add to a history."""
-        return (self.assistant, *self.tool_results)
-
-    @property
-    def usage(self) -> Usage:
-        """What this step's model call consumed (empty if the provider reported none)."""
-        return self.assistant.usage or Usage()
 
 
 def check_pairing(messages: Sequence[Message]) -> None:

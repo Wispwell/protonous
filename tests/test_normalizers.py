@@ -1,7 +1,6 @@
 from types import SimpleNamespace
 
 from protonous.context import Message, ReasoningDetail, Role, ToolCall, ToolSpec
-from protonous.layers import ContextWindow, SlidingWindowLayer, StaticLayer
 from protonous.normalizers import (
     normalize_chunk,
     normalize_in,
@@ -9,9 +8,9 @@ from protonous.normalizers import (
 )
 
 
-def test_normalize_in_flatten_and_mapping():
-    history = SlidingWindowLayer()
-    for msg in (
+def test_normalize_in_mapping():
+    messages = [
+        Message(role=Role.SYSTEM, content="sys"),
         Message(role=Role.USER, content="hi"),
         Message(
             role=Role.ASSISTANT,
@@ -19,10 +18,8 @@ def test_normalize_in_flatten_and_mapping():
             tool_calls=(ToolCall(id="c1", function_name="f", function_arguments="{}"),),
         ),
         Message(role=Role.TOOL, content="42", tool_call_id="c1"),
-    ):
-        history.add(msg)
-    ctx = ContextWindow(layers=[StaticLayer([Message(role=Role.SYSTEM, content="sys")]), history])
-    assert normalize_in(ctx) == [
+    ]
+    assert normalize_in(messages) == [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "hi"},
         {
@@ -36,17 +33,13 @@ def test_normalize_in_flatten_and_mapping():
     ]
 
 
-def _window(*messages):
-    return ContextWindow(layers=[StaticLayer(messages)])
-
-
 def test_normalize_in_round_trips_reasoning_details():
     rd = (
         ReasoningDetail(type="reasoning.text", index=0, text="think"),
         ReasoningDetail(type="reasoning.encrypted", index=1, data="opaque"),
     )
     out = normalize_in(
-        _window(Message(role=Role.ASSISTANT, content="ok", reasoning="think", reasoning_details=rd))
+        [Message(role=Role.ASSISTANT, content="ok", reasoning="think", reasoning_details=rd)]
     )
     assert out[0]["reasoning_details"] == [
         {"type": "reasoning.text", "index": 0, "text": "think"},
@@ -56,12 +49,12 @@ def test_normalize_in_round_trips_reasoning_details():
 
 
 def test_normalize_in_falls_back_to_raw_reasoning_string():
-    out = normalize_in(_window(Message(role=Role.ASSISTANT, content="ok", reasoning="raw")))
+    out = normalize_in([Message(role=Role.ASSISTANT, content="ok", reasoning="raw")])
     assert out[0]["reasoning"] == "raw" and "reasoning_details" not in out[0]
 
 
 def test_normalize_in_never_sends_reasoning_on_non_assistant():
-    out = normalize_in(_window(Message(role=Role.USER, content="hi", reasoning="x")))
+    out = normalize_in([Message(role=Role.USER, content="hi", reasoning="x")])
     assert out == [{"role": "user", "content": "hi"}]
 
 
@@ -148,5 +141,5 @@ def test_unmodelled_reasoning_fields_survive_parse_and_send():
                             choices=[SimpleNamespace(finish_reason="stop", delta=delta)])
     msg = normalize_chunk(chunk).convert()
     assert msg.reasoning_details[0].model_extra == {"provider_hint": {"v": 2}}
-    sent = normalize_in(_window(msg))
+    sent = normalize_in([msg])
     assert sent[0]["reasoning_details"] == [block]  # back out exactly as received

@@ -21,17 +21,23 @@ It has three calls, all the same model call underneath:
 | `await model.step(window, tools)` | `call`, then runs the reply's tool calls in order | a `Step` |
 | `model.stream(window, tools)` | the same call, read chunk by chunk (see [Streaming](#streaming)) | a `ReplyStream` |
 
-None of them touches the window. The one check is on the request itself: every tool
-call in the window must have its result, or `ToolPairingError` is raised before
-anything is sent.
+None of them touches the window. It is read once, when the call starts, and that
+view is what gets sent. The one check is on the request itself: every tool call in
+it must have its result, or `ToolPairingError` is raised before anything is sent.
 
 ```python
 class Step(BaseModel):
+    request: Request                    # what the call sent: messages, config, tools
     assistant: Message                  # the reply: content, reasoning, tool_calls, usage
     tool_results: tuple[Message, ...]   # in call order; empty if the model called no tools
 
     messages   # the reply followed by its results: what to add to a history
     usage      # what this step's model call consumed
+
+class Request(BaseModel):
+    messages: tuple[Message, ...]       # the window's view when the call started
+    config: OpenrouterConfig            # a copy: later edits to model.config don't reach it
+    tools: tuple[ToolSpec, ...]         # the specs offered
 ```
 
 ## Writing the loop
@@ -108,7 +114,7 @@ stream stops before the response finished. The window is checked
 
 ## Below the model
 
-`OpenrouterClient` is the transport: `client.stream(window, config, specs)` yields
+`OpenrouterClient` is the transport: `client.stream(messages, config, specs)` yields
 raw chunks and `client.complete(...)` collects them into one `Message`. It declares tool
 specs but never runs anything; `run_tools(tools, reply)` (in `protonous.tools`) does
 that, and `model.step` is just the two together.

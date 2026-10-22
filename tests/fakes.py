@@ -6,7 +6,7 @@ loop also exercises chunk merging.
 """
 from protonous.client import OpenrouterConfig
 from protonous.context import Message, MessageChunk, Role, ToolCall
-from protonous.model import Model
+from protonous.model import Model, Request
 
 
 def _halves(text):
@@ -48,8 +48,8 @@ class ScriptedClient:
         self.seen = []  # (message contents in the window, tool names offered)
         self.closed = 0  # streams closed before their last chunk was read
 
-    async def stream(self, window, config, tools=None):
-        self.seen.append(([m.content for m in window.view()], [t.name for t in tools or []]))
+    async def stream(self, messages, config, tools=None):
+        self.seen.append(([m.content for m in messages], [t.name for t in tools or []]))
         chunks = chunks_of(self.replies.pop(0))
         sent = 0
         try:
@@ -67,9 +67,12 @@ class FailingClient:
     def __init__(self, exc):
         self.exc = exc
 
-    async def stream(self, window, config, tools=None):
+    async def stream(self, messages, config, tools=None):
         raise self.exc
         yield  # makes this an async generator
+
+
+REQUEST = Request(messages=(), config=OpenrouterConfig(model="x"))  # for hand-built Steps
 
 
 def model_for(client):
