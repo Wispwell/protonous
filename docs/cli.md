@@ -1,5 +1,15 @@
 # CLI
 
+The `protonous` command is the monitor's, which lives outside the framework
+(`protonous.monitor`, never imported by the core). `replay` works with a plain
+install; finding instances needs the monitor's extra:
+
+```bash
+pip install 'protonous[cli]'     # in the monitoring environment, not in the instances
+```
+
+## Reading one session
+
 ```bash
 protonous replay <session_id>              # from ./protonous.db
 protonous replay <session_id> --db PATH
@@ -35,3 +45,39 @@ run 1 · done · 4 step(s) · 3,793 tokens (3,471 in, 322 out) · $0.0017
 - Text is flattened to one line and cut at 160 characters unless `--full`.
 
 A missing database or session exits with status 1.
+
+## Finding instances
+
+An instance is one trace database: one per agent instance, wherever it writes.
+The monitor finds them under a list of search paths you save:
+
+```bash
+protonous paths add ~/experiments/goal-src     # a directory, searched recursively
+protonous paths add /traces/one/exp1.db        # or one database file
+protonous paths list                           # the saved paths, and where they're saved
+protonous paths remove /traces/one/exp1.db
+
+protonous instances                            # every instance under the saved paths
+protonous instances --path /mnt/traces         # only under this path, without saving it
+```
+
+```
+2 instance(s) under 1 search path(s)
+deep/run-b/exp1  3 session(s) · 3 run(s) · 12 step(s) · 84.0 KB · written 2m ago  /…/deep/run-b/exp1.db
+run-a            3 session(s) · 3 run(s) · 12 step(s) · 84.0 KB · written 5s ago  /…/run-a/protonous.db
+```
+
+- Every `*.db` file under a search path is a candidate. A file counts if it is a
+  protonous trace database (checked by its header, then its schema, read-only);
+  others, like an app's own SQLite file, are skipped. Each file is checked once
+  until it changes.
+- An instance is named after its place under the search path that found it:
+  `run-a/protonous.db` is `run-a`, `exp1.db` is `exp1`. A database reached through
+  two overlapping paths is listed once; names that would clash show the full path.
+- Search paths that don't exist are reported and skipped, so a mount that comes and
+  goes doesn't break anything.
+- The paths are saved in `monitor.json` in your config directory (`~/.config/protonous`
+  on Linux, `~/Library/Application Support/protonous` on macOS, `%APPDATA%\protonous`
+  on Windows), or in `$PROTONOUS_CONFIG_DIR` if set.
+- The monitor only reads, and works on a read-only mount of the instances'
+  directories, whether their writers are running or not.

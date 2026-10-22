@@ -65,7 +65,7 @@ run 1 · done · 4 step(s)
 - [Model and the agent loop](docs/model.md): `call`, `step`, `stream`, writing the loop, caching
 - [Sessions and traces](docs/sessions.md): the database, what a trace holds, loading
 - [Errors](docs/errors.md): the hierarchy and the one handler
-- [CLI](docs/cli.md): `protonous replay`
+- [CLI](docs/cli.md): `protonous replay`, finding instances
 - [Development](docs/development.md): setup, tests, layout, conventions
 
 `examples/demo.py` runs everything end to end.

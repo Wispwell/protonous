@@ -18,6 +18,8 @@ this module keeps:
 - a database whose schema is newer than this code is refused, not misread.
 WAL coordinates through shared memory, so every process must run on the same
 kernel: a network filesystem, or a bind mount across a VM boundary, is not safe.
+A read-only store also works from a directory it can't write (a monitor's read-only
+mount), whether or not a writer is connected.
 """
 from __future__ import annotations
 
@@ -86,13 +88,24 @@ class Store:
         """Open (and, unless `readonly`, create) the database at `path`. A read-only
         store can't write, at the SQLite level."""
         path = Path(path)
-        if readonly:
-            if not path.is_file():
-                raise NotASessionError(f"{path}: no trace database")
-            uri = f"{path.resolve().as_uri()}?mode=ro"
-            conn = sqlite3.connect(uri, uri=True, timeout=_BUSY_TIMEOUT, isolation_level=None)
-        else:
+        if not readonly:
             conn = sqlite3.connect(path, timeout=_BUSY_TIMEOUT, isolation_level=None)
+            return cls._prepared(conn, path, readonly=False)
+        if not path.is_file():
+            raise NotASessionError(f"{path}: no trace database")
+        try:
+            return cls._prepared(_connect_readonly(path), path, readonly=True)
+        except sqlite3.OperationalError as e:
+            # A reader in a directory it can't write (a read-only mount) can't create
+            # the -shm file WAL needs. That file exists whenever a writer is
+            # connected, so its absence means none is, and the last one left every
+            # commit in the main file: safe to read it as immutable.
+            if e.sqlite_errorname != "SQLITE_READONLY_DIRECTORY":
+                raise
+            return cls._prepared(_connect_readonly(path, immutable=True), path, readonly=True)
+
+    @classmethod
+    def _prepared(cls, conn: sqlite3.Connection, path: Path, *, readonly: bool) -> Store:
         store = cls(conn, path)
         try:
             store._prepare(readonly)
@@ -223,6 +236,14 @@ class Store:
         snapshot. It ends with the block; don't hold it across waits."""
         return _Transaction(self._conn, "BEGIN")
 
+    def counts(self) -> dict[str, int]:
+        """Rows per table: sessions, runs, steps, objects (one snapshot)."""
+        row = self._conn.execute(
+            "SELECT (SELECT count(*) FROM sessions), (SELECT count(*) FROM runs),"
+            " (SELECT count(*) FROM steps), (SELECT count(*) FROM objects)"
+        ).fetchone()
+        return dict(zip(("sessions", "runs", "steps", "objects"), row, strict=True))
+
     def session(self, session_id: str) -> Document | None:
         row = self._conn.execute(
             "SELECT data FROM sessions WHERE id = ?", (session_id,)
@@ -275,6 +296,11 @@ class _Transaction:
         tb: TracebackType | None,
     ) -> None:
         self._conn.execute("COMMIT" if exc_type is None else "ROLLBACK")
+
+
+def _connect_readonly(path: Path, *, immutable: bool = False) -> sqlite3.Connection:
+    uri = f"{path.resolve().as_uri()}?mode=ro{'&immutable=1' if immutable else ''}"
+    return sqlite3.connect(uri, uri=True, timeout=_BUSY_TIMEOUT, isolation_level=None)
 
 
 def _load(text: str) -> Any:

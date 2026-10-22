@@ -127,3 +127,45 @@ def test_processes_racing_to_create_a_database(tmp_path):
     with ProcessPoolExecutor(max_workers=8, mp_context=context) as pool:
         ids = list(pool.map(_create_and_write, [path] * 8, range(8)))
     assert len(set(ids)) == 8
+
+
+def _read_only(directory):
+    """Make `directory` and its files read-only, like a read-only mount; returns a
+    function that undoes it."""
+    import os
+    import stat
+
+    files = [p for p in directory.iterdir() if p.is_file()]
+    for f in files:
+        os.chmod(f, stat.S_IRUSR)
+    os.chmod(directory, stat.S_IRUSR | stat.S_IXUSR)
+
+    def undo():
+        os.chmod(directory, stat.S_IRWXU)
+        for f in files:
+            os.chmod(f, stat.S_IRUSR | stat.S_IWUSR)
+
+    return undo
+
+
+def test_an_idle_database_reads_from_a_read_only_directory(tmp_path):
+    with Store.open(tmp_path / "t.db") as store:
+        store.add_session("s", {})
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["t.db"]  # the writer cleaned up
+    undo = _read_only(tmp_path)
+    try:
+        with Store.open(tmp_path / "t.db", readonly=True) as store:
+            assert store.counts()["sessions"] == 1
+    finally:
+        undo()
+
+
+def test_a_live_database_reads_from_a_read_only_directory(tmp_path):
+    with Store.open(tmp_path / "t.db") as writer:
+        writer.add_session("s", {})
+        undo = _read_only(tmp_path)
+        try:
+            with Store.open(tmp_path / "t.db", readonly=True) as store:
+                assert store.counts()["sessions"] == 1
+        finally:
+            undo()

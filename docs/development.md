@@ -50,6 +50,8 @@ src/protonous/
   errors.py       ProtonousError and subclasses
   monitor/        outside the framework: reads trace databases, never imported by the core
     cli.py        the `protonous` command
+    config.py     the saved search paths (monitor.json)
+    discovery.py  finding trace databases under the search paths
   settings.py     connection secrets from .env
 examples/
   demo.py         everything end to end

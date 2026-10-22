@@ -1,6 +1,13 @@
 """The `protonous` command.
 
     protonous replay <session_id> [--db PATH] [--full]
+    protonous instances [--path PATH ...]
+    protonous paths add|remove <path>
+    protonous paths list
+
+`instances` lists the trace databases under the saved search paths (or only under
+the given --path ones, for this command), one line each. `paths` manages the saved
+list (see monitor.config). These two need the `cli` extra; `replay` doesn't.
 
 `replay` prints a session as one line per run and one line per event (what the
 agent thinks, each tool call with its result, its final answer). A step's request is
@@ -14,6 +21,9 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 from protonous import (
     Message,
@@ -26,6 +36,9 @@ from protonous import (
     load_session,
 )
 from protonous.store import DEFAULT_PATH
+
+if TYPE_CHECKING:
+    from .discovery import Instance
 
 WIDTH = 160
 
@@ -124,9 +137,71 @@ def _cut(text: str, full: bool) -> str:
     return flat if len(flat) <= WIDTH else flat[: WIDTH - 1] + "…"
 
 
+def render_instances(instances: list[Instance], now: float | None = None) -> list[str]:
+    """One line per instance: name, sizes, last write, path."""
+    from protonous.store import Store
+
+    now = time.time() if now is None else now
+    rows = []
+    for instance in instances:
+        try:
+            with Store.open(instance.path, readonly=True) as store:
+                counts = store.counts()
+        except ProtonousError as e:
+            rows.append((instance.name, f"unreadable: {e}", "", str(instance.path)))
+            continue
+        size = sum(_size(instance.path, suffix) for suffix in ("", "-wal"))
+        written = max(_mtime(instance.path, suffix) for suffix in ("", "-wal"))
+        details = (
+            f"{counts['sessions']} session(s) · {counts['runs']} run(s) · "
+            f"{counts['steps']} step(s) · {_bytes_text(size)}"
+        )
+        rows.append((instance.name, details, f"written {_ago(now - written)}", str(instance.path)))
+    width = max((len(row[0]) for row in rows), default=0)
+    return [f"{name:<{width}}  {' · '.join(p for p in (details, written) if p)}  {path}"
+            for name, details, written, path in rows]
+
+
+def _size(path: Path, suffix: str) -> int:
+    try:
+        return path.with_name(path.name + suffix).stat().st_size
+    except OSError:
+        return 0
+
+
+def _mtime(path: Path, suffix: str) -> float:
+    try:
+        return path.with_name(path.name + suffix).stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _bytes_text(size: int) -> str:
+    if size < 1024:
+        return f"{size} B"
+    value = float(size)
+    for unit in ("KB", "MB", "GB"):
+        value /= 1024
+        if value < 1024 or unit == "GB":
+            break
+    return f"{value:.1f} {unit}"
+
+
+def _ago(seconds: float) -> str:
+    seconds = max(seconds, 0.0)
+    if seconds < 60:
+        return f"{seconds:.0f}s ago"
+    if seconds < 3600:
+        return f"{seconds / 60:.0f}m ago"
+    if seconds < 86400:
+        return f"{seconds / 3600:.0f}h ago"
+    return f"{seconds / 86400:.0f}d ago"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="protonous")
     commands = parser.add_subparsers(dest="command", required=True)
+
     replay = commands.add_parser("replay", help="print a session, one line per event")
     replay.add_argument("session_id", help="the session's id")
     replay.add_argument(
@@ -135,14 +210,74 @@ def main(argv: list[str] | None = None) -> int:
     replay.add_argument(
         "--full", action="store_true", help="don't cut long text; print tracebacks"
     )
-    args = parser.parse_args(argv)
 
+    instances = commands.add_parser("instances", help="list the trace databases found")
+    instances.add_argument(
+        "--path", action="append", type=Path, metavar="PATH",
+        help="search only here, without saving it (repeatable)",
+    )
+
+    paths = commands.add_parser("paths", help="manage the saved search paths")
+    actions = paths.add_subparsers(dest="action", required=True)
+    for action, text in (("add", "save a search path"), ("remove", "forget a search path")):
+        actions.add_parser(action, help=text).add_argument("path", type=Path)
+    actions.add_parser("list", help="show the saved search paths and the config file")
+
+    args = parser.parse_args(argv)
     try:
-        session = load_session(args.session_id, db=args.db)
+        match args.command:
+            case "replay":
+                session = load_session(args.session_id, db=args.db)
+                print("\n".join(render_session(session, full=args.full)))
+            case "instances":
+                return _instances(args.path)
+            case "paths":
+                return _paths(args.action, getattr(args, "path", None))
     except ProtonousError as e:
         print(f"protonous: {e}", file=sys.stderr)
         return 1
-    print("\n".join(render_session(session, full=args.full)))
+    return 0
+
+
+def _instances(paths: list[Path] | None) -> int:
+    from . import config
+    from .discovery import Discovery
+
+    search_paths = [config.absolute(p) for p in paths] if paths else config.load().paths
+    if not search_paths:
+        print("protonous: no search paths; add one with: protonous paths add <dir>", file=sys.stderr)
+        return 1
+    discovery = Discovery(search_paths)
+    for missing in discovery.missing():
+        print(f"protonous: not found: {missing}", file=sys.stderr)
+    found = discovery.scan()
+    print(f"{len(found)} instance(s) under {len(search_paths)} search path(s)")
+    for line in render_instances(found):
+        print(line)
+    return 0
+
+
+def _paths(action: str, path: Path | None) -> int:
+    from . import config
+
+    match action:
+        case "add":
+            assert path is not None
+            added = config.add_path(path)
+            note = "" if config.absolute(path).exists() else " (doesn't exist yet)"
+            print(f"{'added' if added else 'already saved'}: {config.absolute(path)}{note}")
+        case "remove":
+            assert path is not None
+            removed = config.remove_path(path)
+            print(f"{'removed' if removed else 'not saved'}: {config.absolute(path)}")
+            return 0 if removed else 1
+        case "list":
+            print(f"config: {config.config_path()}")
+            saved = config.load().paths
+            if not saved:
+                print("no saved paths; add one with: protonous paths add <dir>")
+            for p in saved:
+                print(f"{p}{'' if p.exists() else '  (not found)'}")
     return 0
 
 
