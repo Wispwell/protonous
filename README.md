@@ -2,6 +2,11 @@
 
 A lightweight agent framework over OpenRouter: typed context, one provider layer, traced runs, and a loop you write yourself.
 
+```bash
+pip install "protonous @ git+https://github.com/Wispwell/protonous"         # where agents run
+pip install "protonous[cli] @ git+https://github.com/Wispwell/protonous"    # where you watch them
+```
+
 ```python
 import protonous
 
@@ -30,14 +35,17 @@ with tracer.recording():
 ```
 
 ```bash
-protonous replay demo
+protonous replay demo          # one session as text
+protonous                      # the monitor: every instance, live
 ```
 
 ```
-run 1 · done · 4 step(s)
-  [0] add({"a":17,"b":25}) → 42.0
-  [1] multiply({"a":42,"b":3}) → 126.0
-  [3] says: (17 + 25) * 3 = 126
+run 1 · done · 4 step(s) · 3,541 tokens (3,330 in, 211 out) · $0.0004
+  [0] request: +2 -0 message(s) · model ~anthropic/claude-haiku-latest · tools: add
+  [0] add({"a": 17, "b": 25}) → 42.0
+  [1] add({"a": 42, "b": 42}) → 84.0
+  [2] add({"a": 84, "b": 42}) → 126.0
+  [3] says: (17 + 25) * 3 = **126**
 ```
 
 - **Your loop, built from the model's calls**: `model.call`, `model.step` and
@@ -56,16 +64,21 @@ run 1 · done · 4 step(s)
 - **Usage per turn**: the provider-reported tokens and cost of every step, summed per
   run and session.
 - **Traces**: every step's full request and reply in one SQLite file, each message
-  stored once per session; failures recorded with their tracebacks.
+  stored once per session; failures recorded with their tracebacks. Read them back
+  whole, as changes since a cursor, or by searching what the messages say.
+- **A monitor, outside the framework**: `protonous[cli]` adds a terminal UI that finds
+  the trace databases under the paths you give it and watches them all, read-only:
+  every instance at a glance, then any instance's sessions, runs and steps, live,
+  with filters. Instances install the framework alone.
 
 ## Docs
 
 - [Context](docs/context.md): messages, layers, the window, reasoning
 - [Tools](docs/tools.md): defining tools, what the model sees when they fail
 - [Model and the agent loop](docs/model.md): `call`, `step`, `stream`, writing the loop, caching
-- [Sessions and traces](docs/sessions.md): the database, what a trace holds, loading
+- [Sessions and traces](docs/sessions.md): the database, what a trace holds, loading, changes, search
 - [Errors](docs/errors.md): the hierarchy and the one handler
-- [CLI](docs/cli.md): `protonous replay`, finding instances
+- [CLI and monitor](docs/cli.md): the monitor, finding instances, `protonous replay`
 - [Development](docs/development.md): setup, tests, layout, conventions
 
 `examples/demo.py` runs everything end to end.

@@ -215,3 +215,81 @@ async def test_an_expanded_run_shows_its_steps_and_keeps_growing(tmp_path):
         assert detail.startswith("model x · tools: (none)")
         assert isinstance(node.children[3].data, LineNode) and isinstance(node.data, RunNode)
     session.close()
+
+
+# -- filters ---------------------------------------------------------------------------
+
+
+def _filter_fixture(tmp_path):
+    db = tmp_path / "a" / "protonous.db"
+    db.parent.mkdir()
+    old = datetime.now(UTC) - timedelta(minutes=6)
+    with Session.create("s", db=db) as session:
+        adder = session.tracer()
+        adder.step(_step(call="add"))
+        adder.end("done")
+        talker = session.tracer()
+        talker.step(_step("the rate limit hit us"))
+        talker.end("done")
+        session.tracer().step(_step(at=old))  # open and quiet
+        session.tracer().error(ProviderError("down"))
+    return db, adder.id, talker.id
+
+
+def test_filters_narrow_runs_by_status_model_tool_and_search(tmp_path):
+    from protonous.monitor.instance import Filters
+
+    db, adder, talker = _filter_fixture(tmp_path)
+    view = InstanceView(db)
+    view.refresh()
+    now = datetime.now(UTC)
+
+    def matching(filters, hits=frozenset()):
+        return [r for r in sorted(view.runs) if view.matches(r, filters, set(hits), now)]
+
+    quiet, failed = adder + 2, adder + 3
+    assert not Filters().active and matching(Filters()) == [adder, talker, quiet, failed]
+    assert matching(Filters(status="done")) == [adder, talker]
+    assert matching(Filters(status="quiet")) == [quiet]
+    assert matching(Filters(status="failed")) == [failed]
+    assert matching(Filters(tool="add")) == [adder]
+    assert matching(Filters(model="x")) == [adder, talker, quiet]  # the failed run has no step
+    assert matching(Filters(text="rate"), hits={talker}) == [talker]
+    assert matching(Filters(status="done", tool="add", text="rate"), hits={talker}) == []
+    assert view.choices() == (["x"], ["add"])
+
+
+async def test_the_filter_bar_dims_what_does_not_match(tmp_path):
+    from textual.widgets import Input, Select
+
+    _, adder, talker = _filter_fixture(tmp_path)
+    app = MonitorApp(Engine([tmp_path]), interval=60)
+    async with app.run_test() as pilot:
+        screen = await _open_instance(app, pilot)
+        screen.query_one("#f-status", Select).value = "done"
+        await pilot.pause()
+        assert str(screen.query_one("#matches", Static).render()) == "2 of 4 runs match"
+        dimmed = {
+            run for run, node in screen._run_nodes.items()
+            if any("dim" in str(span.style) for span in node.label.spans)
+        }
+        assert dimmed == {adder + 2, adder + 3}
+
+        node = screen._run_nodes[talker]
+        node.expand()
+        await _polled(app, pilot)
+        await pilot.press("slash")
+        assert isinstance(app.focused, Input)
+        await pilot.press(*"RATE")
+        await pilot.pause(0.5)
+        await _polled(app, pilot)
+        assert str(screen.query_one("#matches", Static).render()) == "1 of 4 runs match"
+        says = node.children[-1]
+        assert "reverse" in str(says.label.spans[-1].style)  # the matching line stands out
+
+        await pilot.press("escape")  # clears the search, back to the tree
+        await pilot.pause(0.5)
+        assert screen.query_one("#f-search", Input).value == "" and isinstance(app.focused, Tree)
+        assert screen.filters.text == ""
+        await pilot.press("escape")  # on the tree: back to the instances
+        assert not isinstance(app.screen, InstanceScreen)

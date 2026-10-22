@@ -60,6 +60,7 @@ from .trace import (
     load_sessions,
     read_changes,
     request_delta,
+    search_runs,
 )
 
 __version__ = "0.1.0"
@@ -118,5 +119,6 @@ __all__ = [
     "read_changes",
     "request_delta",
     "run_tools",
+    "search_runs",
     "tool",
 ]

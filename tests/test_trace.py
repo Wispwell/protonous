@@ -429,3 +429,39 @@ def test_a_cursor_from_another_database_starts_over(tmp_path):
     changes = read_changes(cursor, db=tmp_path / "b.db")
     assert changes.reset and [r.id for r in changes.runs] == [1]
     assert not read_changes(changes.cursor, db=tmp_path / "b.db").reset
+
+
+# -- searching runs --------------------------------------------------------------------
+
+
+async def test_search_finds_runs_by_what_their_messages_say(tmp_path):
+    from protonous.trace import search_runs
+
+    db = tmp_path / "t.db"
+    shared_system = Message(role=Role.SYSTEM, content="You are careful about RATE limits.")
+    with Session.create("s", db=db) as session:
+        runs = {}
+        for name, user, reply in (
+            ("reply", "go", Message(role=Role.ASSISTANT, content="I hit a rate limit")),
+            ("reasoning", "go", Message(role=Role.ASSISTANT, content="ok", reasoning="the Rate is fine")),
+            ("user", "please mind the rate", Message(role=Role.ASSISTANT, content="ok")),
+            ("call", "go", _call_reply()),  # add({"a": 2, "b": 3}) and nope({})
+            ("Turkish", "İSTANBUL'da", Message(role=Role.ASSISTANT, content="ok")),
+            ("none", "go", Message(role=Role.ASSISTANT, content="nothing here")),
+        ):
+            window = ContextWindow(layers=[StaticLayer([shared_system, _user(user)])])
+            tracer = session.tracer(meta={"name": name})
+            step = await model_for(ScriptedClient(reply)).step(window, [ADD])
+            tracer.step(step)
+            runs[name] = tracer.id
+
+    def found(text):
+        return {name for name, run in runs.items() if run in search_runs(text, db=db)}
+
+    assert found("rate") == {"reply", "reasoning", "user"}  # not via the system prompt
+    assert found('"b": 3') == {"call"}  # tool call arguments
+    assert found("nope") == {"call"}  # a called tool's name
+    assert found("Error: unknown tool") == {"call"}  # a tool result
+    assert found("istanbul") == {"Turkish"}  # İ folds to i, not only ASCII
+    assert found("ıstanbul'DA") == {"Turkish"}  # dotless ı too
+    assert found("absent") == set() and found("") == set()

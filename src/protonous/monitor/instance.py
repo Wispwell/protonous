@@ -1,6 +1,8 @@
 """The instance screen: one trace database, its sessions, runs and steps.
 
     header       the database (path, size, schema, row counts) and its runs' summary
+    filters      status, model, tool, text search: runs that don't pass are dimmed,
+                 and lines matching the search are highlighted
     tree         sessions → runs, newest first; expanding a run lists its steps,
                  grouped, not collapsible: the request (as a delta, when it changed),
                  what the agent thought, its tool calls and results, what it said
@@ -14,7 +16,7 @@ with no step for QUIET_AFTER is marked, which says only that: nothing was writte
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import ClassVar
@@ -23,9 +25,10 @@ from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
-from textual.containers import VerticalScroll
+from textual.containers import Horizontal, VerticalScroll
 from textual.screen import Screen
-from textual.widgets import Footer, Header, Static, Tree
+from textual.timer import Timer
+from textual.widgets import Footer, Header, Input, Select, Static, Tree
 from textual.widgets.tree import TreeNode
 
 from protonous import (
@@ -39,8 +42,9 @@ from protonous import (
     load_run,
     load_sessions,
     read_changes,
+    search_runs,
 )
-from protonous.store import SCHEMA_VERSION, Store
+from protonous.store import SCHEMA_VERSION, Store, fold
 
 from .discovery import Instance
 from .engine import last_write
@@ -48,6 +52,7 @@ from .text import ago, message_text, one_line, request_text, step_events
 
 QUIET_AFTER = timedelta(minutes=5)
 LINE_WIDTH = 160
+SEARCH_DELAY = 0.3  # seconds of no typing before a search runs
 
 
 @dataclass
@@ -57,11 +62,30 @@ class RunState:
     usage: Usage = field(default_factory=Usage)
     model: str | None = None  # of its latest step
     last_step: datetime | None = None
+    models: set[str] = field(default_factory=set)  # every model its steps used
+    tools: set[str] = field(default_factory=set)  # every tool its steps called
 
     def quiet(self, now: datetime) -> bool:
         """Open, and nothing written for QUIET_AFTER (since it started, if no step yet)."""
         since = self.last_step or self.info.started
         return self.info.status == "open" and now - since >= QUIET_AFTER
+
+
+STATUSES = ("all", "done", "failed", "open", "quiet")
+
+
+@dataclass(frozen=True)
+class Filters:
+    """What the screen narrows runs to; a run matches when it passes every one set."""
+
+    status: str = "all"  # one of STATUSES; quiet: open with no step for QUIET_AFTER
+    model: str | None = None
+    tool: str | None = None
+    text: str = ""  # searched with search_runs
+
+    @property
+    def active(self) -> bool:
+        return self != Filters()
 
 
 class InstanceView:
@@ -103,8 +127,30 @@ class InstanceView:
             state.usage = state.usage + step.usage
             state.model = step.model
             state.last_step = step.at
+            state.models.add(step.model)
+            state.tools.update(step.tools)
             changed.add(step.run)
         return new_sessions, changed
+
+    def matches(self, run_id: int, filters: Filters, hits: set[int], now: datetime) -> bool:
+        """Whether a run passes `filters`; `hits` are the runs the text search found."""
+        state = self.runs[run_id]
+        if filters.status == "quiet":
+            if not state.quiet(now):
+                return False
+        elif filters.status != "all" and state.info.status != filters.status:
+            return False
+        if filters.model is not None and filters.model not in state.models:
+            return False
+        if filters.tool is not None and filters.tool not in state.tools:
+            return False
+        return not filters.text or run_id in hits
+
+    def choices(self) -> tuple[list[str], list[str]]:
+        """The models and tools the runs used, for the filters to offer."""
+        models = sorted({m for state in self.runs.values() for m in state.models})
+        tools = sorted({t for state in self.runs.values() for t in state.tools})
+        return models, tools
 
     def totals(self) -> tuple[dict[str, int], Usage]:
         counts = {"done": 0, "failed": 0, "open": 0}
@@ -139,12 +185,17 @@ NodeData = SessionNode | RunNode | LineNode
 
 class InstanceScreen(Screen[None]):
     BINDINGS: ClassVar[list[BindingType]] = [
-        Binding("escape", "app.pop_screen", "Back"),
+        Binding("escape", "back", "Back"),
+        Binding("slash", "search", "Search"),
         Binding("w", "window", "Full window"),
         Binding("q", "app.quit", "Quit"),
     ]
     DEFAULT_CSS = """
     InstanceScreen #header { padding: 0 1; height: auto; }
+    InstanceScreen #filters { height: auto; padding: 0 1; }
+    InstanceScreen #filters Select { width: 24; }
+    InstanceScreen #filters Input { width: 1fr; }
+    InstanceScreen #matches { padding: 0 1; height: auto; color: $text-muted; }
     InstanceScreen Tree { height: 1fr; }
     InstanceScreen #detail { height: 10; border-top: solid $primary; padding: 0 1; }
     """
@@ -158,10 +209,23 @@ class InstanceScreen(Screen[None]):
         self._session_nodes: dict[str, TreeNode[NodeData]] = {}
         self._run_nodes: dict[int, TreeNode[NodeData]] = {}
         self._loaded: dict[int, Trace] = {}  # expanded runs, as last loaded
+        self.filters = Filters()
+        self._hits: set[int] = set()  # runs the text search found
+        self._choices: tuple[list[str], list[str]] = ([], [])  # offered models, tools
+        self._search_timer: Timer | None = None
 
     def compose(self) -> ComposeResult:
         yield Header()
         yield Static(id="header")
+        with Horizontal(id="filters"):
+            yield Select(
+                [(f"status: {s}", s) for s in STATUSES], value="all", allow_blank=False,
+                id="f-status",
+            )
+            yield Select[str]([], prompt="model: all", id="f-model")
+            yield Select[str]([], prompt="tool: all", id="f-tool")
+            yield Input(placeholder="search (/)", id="f-search")
+        yield Static(id="matches")
         tree: Tree[NodeData] = Tree(self.instance.name, id="tree")
         tree.show_root = False
         yield tree
@@ -170,6 +234,7 @@ class InstanceScreen(Screen[None]):
         yield Footer()
 
     def on_mount(self) -> None:
+        self.query_one(Tree).focus()
         self.poll()
         self.set_interval(self.interval, self.poll)
 
@@ -179,20 +244,21 @@ class InstanceScreen(Screen[None]):
         if self._polling:
             return
         self._polling = True
-        self._poll(set(self._loaded))
+        self._poll(set(self._loaded), self.filters.text)
 
     @work(thread=True)
-    def _poll(self, expanded: set[int]) -> None:
+    def _poll(self, expanded: set[int], text: str) -> None:
         try:
             new_sessions, changed = self.view.refresh()
             reloaded = {run: load_run(run, db=self.instance.path) for run in changed & expanded}
+            hits = search_runs(text, db=self.instance.path) if text else set()
         except (ProtonousError, OSError) as e:
             self.app.call_from_thread(self._failed, e)
             return
         except BaseException:
             self.app.call_from_thread(self._done)
             raise
-        self.app.call_from_thread(self._apply, new_sessions, changed, reloaded)
+        self.app.call_from_thread(self._apply, new_sessions, changed, reloaded, text, hits)
 
     def _done(self) -> None:
         self._polling = False
@@ -203,8 +269,17 @@ class InstanceScreen(Screen[None]):
             Text(f"{self.instance.path}\nunreadable: {type(error).__name__}: {error}", style="yellow")
         )
 
-    def _apply(self, new_sessions: list[str], changed: set[int], reloaded: dict[int, Trace]) -> None:
+    def _apply(
+        self,
+        new_sessions: list[str],
+        changed: set[int],
+        reloaded: dict[int, Trace],
+        text: str,
+        hits: set[int],
+    ) -> None:
         self._polling = False
+        if text == self.filters.text:  # not a search the user has since changed
+            self._hits = hits
         tree = self.query_one(Tree)
         now = datetime.now(UTC)
         first_load = not self._session_nodes
@@ -223,10 +298,8 @@ class InstanceScreen(Screen[None]):
                 self._run_nodes[run_id] = run_node
             if run_id in reloaded:
                 self._fill(run_node, reloaded[run_id])
-        for run_id, node in self._run_nodes.items():  # ages and quiet marks move on
-            node.set_label(self._run_label(self.view.runs[run_id], now))
-        for session_id, node in self._session_nodes.items():
-            node.set_label(self._session_label(session_id))
+        self._update_choices()
+        self._relabel(now)
         self._show_header(now)
         if tree.cursor_node is not None:
             self._show_detail(tree.cursor_node)
@@ -252,9 +325,104 @@ class InstanceScreen(Screen[None]):
             return
         self.app.call_from_thread(self._fill, self._run_nodes[run_id], trace)
 
+    def _relabel(self, now: datetime) -> None:
+        """Every run and session label: ages and quiet marks move on, and filters dim
+        what doesn't match."""
+        active = self.filters.active
+        matching = {
+            run_id for run_id in self.view.runs
+            if self.view.matches(run_id, self.filters, self._hits, now)
+        }
+        for run_id, node in self._run_nodes.items():
+            label = self._run_label(self.view.runs[run_id], now)
+            if active and run_id not in matching:
+                label.stylize("dim")
+            node.set_label(label)
+        for session_id, node in self._session_nodes.items():
+            runs = [r for r, state in self.view.runs.items() if state.info.session == session_id]
+            found = sum(1 for r in runs if r in matching)
+            label = self._session_label(session_id)
+            if active:
+                label.append(f" ({found} match)")
+                if not found:
+                    label.stylize("dim")
+            node.set_label(label)
+        text = f"{len(matching)} of {len(self.view.runs)} runs match" if active else ""
+        self.query_one("#matches", Static).update(text)
+
+    def _update_choices(self) -> None:
+        choices = self.view.choices()
+        if choices == self._choices:
+            return
+        self._choices = choices
+        for widget_id, values in (("#f-model", choices[0]), ("#f-tool", choices[1])):
+            select: Select[str] = self.query_one(widget_id, Select)
+            current = select.value
+            select.set_options([(v, v) for v in values])
+            if isinstance(current, str) and current in values:
+                select.value = current
+
+    # -- filters -------------------------------------------------------------------
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        value = event.value if isinstance(event.value, str) else None
+        match event.select.id:
+            case "f-status":
+                self.filters = replace(self.filters, status=value or "all")
+            case "f-model":
+                self.filters = replace(self.filters, model=value)
+            case "f-tool":
+                self.filters = replace(self.filters, tool=value)
+        self._relabel(datetime.now(UTC))
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if self._search_timer is not None:
+            self._search_timer.stop()
+        self._search_timer = self.set_timer(SEARCH_DELAY, lambda: self._search(event.value))
+
+    def _search(self, text: str) -> None:
+        self.filters = replace(self.filters, text=text.strip())
+        self._hits = set()
+        for run_id, trace in self._loaded.items():  # re-highlight what's open
+            self._fill(self._run_nodes[run_id], trace)
+        if self.filters.text:
+            self._run_search(self.filters.text)
+        else:
+            self._relabel(datetime.now(UTC))
+
+    @work(thread=True, group="search")
+    def _run_search(self, text: str) -> None:
+        try:
+            hits = search_runs(text, db=self.instance.path)
+        except (ProtonousError, OSError) as e:
+            self.app.call_from_thread(self.notify, f"search: {e}", severity="error")
+            return
+        self.app.call_from_thread(self._searched, text, hits)
+
+    def _searched(self, text: str, hits: set[int]) -> None:
+        if text == self.filters.text:
+            self._hits = hits
+            self._relabel(datetime.now(UTC))
+
+    def action_search(self) -> None:
+        self.query_one("#f-search", Input).focus()
+
+    def action_back(self) -> None:
+        """Esc: in a filter, clear it and return to the tree; on the tree, go back."""
+        focused = self.focused
+        if isinstance(focused, Input):
+            focused.value = ""
+            self.query_one(Tree).focus()
+        elif isinstance(focused, Select):
+            focused.value = "all" if focused.id == "f-status" else Select.NULL
+            self.query_one(Tree).focus()
+        else:
+            self.app.pop_screen()
+
     def _fill(self, node: TreeNode[NodeData], trace: Trace) -> None:
         self._loaded[trace.id] = trace
         node.remove_children()
+        needle = fold(self.filters.text) if self.filters.text else None
         tokens = [step.usage.total_tokens for step in trace.steps]
         for i, (step, delta) in enumerate(zip(trace.steps, trace.deltas, strict=True)):
             request = request_text(delta)
@@ -269,6 +437,8 @@ class InstanceScreen(Screen[None]):
                     label.stylize("italic dim", start, end)
                 if " ✗ " in event:
                     label.stylize("red", start, end)
+                if needle and needle in fold(event):
+                    label.stylize("reverse", start, end)
                 node.add_leaf(label, LineNode(event, step))
         if trace.error is not None:
             node.add_leaf(

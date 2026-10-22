@@ -101,6 +101,19 @@ starts over, and `changes.reset` says so. The monitor is built on it.
 `recording()`), or `open`. An open run may be running, or its process may have been
 killed: the database can't tell which, so it doesn't guess.
 
+## Searching
+
+```python
+search_runs("rate limit")          # ids of the runs whose messages say it
+```
+
+It looks at replies (their text, reasoning, and tool calls' names and arguments),
+tool results, and user messages, not system messages: a shared system prompt would
+otherwise match every run. A reply or tool result counts for the run whose step
+produced it; a user message, for every run that sent it. The comparison ignores case
+and accents (`store.fold`: `istanbul` finds `İSTANBUL`, `sehir` finds `şehir`), and
+runs inside SQLite, so nothing is loaded to search.
+
 ## Request deltas
 
 Every step's request holds its whole window, so reading them in full repeats the

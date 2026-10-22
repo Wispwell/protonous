@@ -35,7 +35,7 @@ from .context import Message, ToolSpec, Usage
 from .errors import NotASessionError, TraceFormatError
 from .model import Request, Step
 from .normalizers import normalize_in
-from .store import DEFAULT_PATH, Document, Store, content_hash, dumps
+from .store import DEFAULT_PATH, Document, Store, content_hash, dumps, fold
 
 MESSAGE, CONFIG, TOOL = "message", "config", "tool"  # object kinds
 
@@ -290,6 +290,40 @@ def load_session(session_id: str, *, db: str | Path = DEFAULT_PATH) -> SessionTr
     return SessionTrace(id=session_id, created=doc["created"], meta=doc["meta"], runs=runs)
 
 
+def search_runs(text: str, *, db: str | Path = DEFAULT_PATH) -> set[int]:
+    """The runs whose messages contain `text` (compared after store.fold: case and
+    accents ignored): replies
+    and their reasoning and tool calls, tool results, and user messages. System
+    messages don't count, so a shared system prompt doesn't match every run. A reply
+    or tool result counts for the run whose step produced it; a user message, for
+    every run that sent it. Read-only."""
+    needle = fold(text)
+    if not needle:
+        return set()
+    with Store.open(db, readonly=True) as store, store.reading():
+        hits: dict[str, dict[str, str]] = {}  # session -> hash -> role
+        for session, h, doc in store.find_objects(MESSAGE, needle):
+            if doc.get("role") != "system" and needle in _searchable(doc):
+                hits.setdefault(session, {})[h] = doc["role"]
+        runs = set()
+        for session, roles in hits.items():
+            for run, quoted, h in store.references(session, roles):
+                path = quoted.replace('"', "")  # SQLite quotes some keys: $."tool_results"[1]
+                produced = path == "$.assistant" or path.startswith("$.tool_results[")
+                sent = path.startswith("$.request.messages[") and roles[h] == "user"
+                if produced or sent:
+                    runs.add(run)
+    return runs
+
+
+def _searchable(doc: Document) -> str:
+    """The text of a stored message that search looks at, folded."""
+    parts = [doc.get("content") or "", doc.get("reasoning") or ""]
+    for call in doc.get("tool_calls") or ():
+        parts += [call.get("function_name") or "", call.get("function_arguments") or ""]
+    return fold("\n".join(parts))
+
+
 def load_sessions(*, db: str | Path = DEFAULT_PATH) -> list[SessionInfo]:
     """Every session in the database, without their runs, in the order they were
     created. Read-only."""
@@ -339,6 +373,7 @@ class StepSummary(BaseModel):
     model: str  # the config's model id
     usage: Usage  # the reply's provider-reported usage
     at: datetime  # when the reply was assembled
+    tools: tuple[str, ...] = ()  # the tools the reply called, in order
 
 
 class ChangeCursor(BaseModel):
@@ -399,6 +434,7 @@ def read_changes(
                 model=config["model"],
                 usage=Usage.model_validate(reply.get("usage") or {}),
                 at=reply["timestamp"],
+                tools=tuple(call["function_name"] for call in reply.get("tool_calls") or ()),
             )
         )
     return Changes(

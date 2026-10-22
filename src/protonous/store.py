@@ -28,6 +28,7 @@ import hashlib
 import json
 import sqlite3
 import time
+import unicodedata
 import uuid
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -109,6 +110,8 @@ class Store:
 
     @classmethod
     def _prepared(cls, conn: sqlite3.Connection, path: Path, *, readonly: bool) -> Store:
+        # searches compare folded text (SQLite's own lower() only folds ASCII)
+        conn.create_function("fold", 1, _fold_or_none, deterministic=True)
         store = cls(conn, path)
         try:
             store._prepare(readonly)
@@ -312,6 +315,34 @@ class Store:
         )
         return [(i, run, session, _load(data)) for i, run, session, data in rows]
 
+    def find_objects(self, kind: str, text: str) -> list[tuple[str, str, Document]]:
+        """(session, hash, document) of every object of `kind` with a string value
+        (at any depth, keys excluded) containing `text`, compared after `fold`."""
+        rows = self._conn.execute(
+            "SELECT o.session, o.hash, o.data FROM objects o WHERE o.kind = ? AND EXISTS"
+            " (SELECT 1 FROM json_tree(o.data) t"
+            "  WHERE t.type = 'text' AND instr(fold(t.atom), ?))",
+            (kind, fold(text)),
+        )
+        return [(session, h, _load(data)) for session, h, data in rows]
+
+    def references(self, session_id: str, hashes: Iterable[str]) -> list[tuple[int, str, str]]:
+        """(run, path, hash) for every place a step of the session refers to one of
+        the hashes; `path` is where in the step document, like `$.assistant` or
+        `$.request.messages[2]`."""
+        wanted = list(dict.fromkeys(hashes))
+        found: list[tuple[int, str, str]] = []
+        for start in range(0, len(wanted), _IN_CHUNK):
+            chunk = wanted[start : start + _IN_CHUNK]
+            marks = ",".join("?" * len(chunk))
+            rows = self._conn.execute(
+                "SELECT s.run, t.fullkey, t.atom FROM steps s JOIN runs r ON r.id = s.run,"
+                f" json_tree(s.data) t WHERE r.session = ? AND t.atom IN ({marks})",
+                (session_id, *chunk),
+            )
+            found.extend((run, path, h) for run, path, h in rows)
+        return found
+
     def steps(self, run_id: int) -> list[Document]:
         """The run's step documents, in order."""
         rows = self._conn.execute("SELECT data FROM steps WHERE run = ? ORDER BY idx", (run_id,))
@@ -356,6 +387,17 @@ class _Transaction:
 def _connect_readonly(path: Path, *, immutable: bool = False) -> sqlite3.Connection:
     uri = f"{path.resolve().as_uri()}?mode=ro{'&immutable=1' if immutable else ''}"
     return sqlite3.connect(uri, uri=True, timeout=_BUSY_TIMEOUT, isolation_level=None)
+
+
+def fold(text: str) -> str:
+    """Text as searches compare it: case-folded, accents dropped, and the dotless ı
+    as i, so `istanbul` finds `İSTANBUL` and `sehir` finds `şehir`."""
+    decomposed = unicodedata.normalize("NFKD", text.casefold())
+    return "".join(c for c in decomposed if not unicodedata.combining(c)).replace("ı", "i")
+
+
+def _fold_or_none(text: str | None) -> str | None:
+    return None if text is None else fold(text)
 
 
 def _load(text: str) -> Any:

@@ -187,3 +187,10 @@ def test_a_database_without_an_id_is_reported_clearly(tmp_path):
         TraceFormatError, match="no database id"
     ):
         _ = store.id
+
+
+def test_fold_ignores_case_and_accents():
+    from protonous.store import fold
+
+    assert fold("İSTANBUL") == fold("istanbul") == fold("ıstanbul") == "istanbul"
+    assert fold("Şehir Çiçek Göl Ünlü Dağ") == "sehir cicek gol unlu dag"

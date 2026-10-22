@@ -1,4 +1,4 @@
-# CLI
+# CLI and monitor
 
 The `protonous` command is the monitor's, which lives outside the framework
 (`protonous.monitor`, never imported by the core). `replay` works with a plain
@@ -29,6 +29,11 @@ Enter opens an instance:
   verdict: it may be thinking). Expanding a run lists its steps, grouped: the request
   when it changed (see [request deltas](sessions.md#request-deltas)), what the agent
   thought, its tool calls and results, what it said, and the step's tokens.
+- **Filters**, above the tree: status (all, done, failed, open, or quiet: open with
+  no step for 5 minutes), model and tool (from what the runs used), and a text search
+  (`/` jumps to it). Runs that don't pass every filter are dimmed, not hidden, and
+  sessions show how many of their runs match. Inside an expanded run, lines matching
+  the search are highlighted. `esc` in a filter clears it.
 - **Detail pane**: the full text of the highlighted line; for a run, its meta and
   traceback. `w` on a step shows its whole request instead: model, tools, and every
   message in the window.
