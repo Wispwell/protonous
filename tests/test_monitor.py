@@ -286,3 +286,21 @@ def test_an_unreadable_database_reports_its_error_and_keeps_its_counts(tmp_path,
     monkeypatch.undo()
     [summary] = engine.poll()  # retried, since the failed read wasn't recorded
     assert summary.done == 2 and summary.error is None
+
+
+def test_reading_an_idle_database_is_not_a_write(tmp_path):
+    import os
+    import time
+
+    db = _instance(tmp_path / "a" / "protonous.db")
+    hour_ago = time.time() - 3600
+    os.utime(db, (hour_ago, hour_ago))
+    engine = Engine([tmp_path])
+    engine.poll()  # the read-only open leaves an empty WAL file behind
+    [summary] = engine.poll()
+    assert summary.last_write.timestamp() == pytest.approx(hour_ago, abs=1)
+
+
+def test_the_monitor_needs_search_paths(capsys):
+    assert main([]) == 1
+    assert "no search paths" in capsys.readouterr().err

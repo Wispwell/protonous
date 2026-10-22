@@ -8,6 +8,18 @@ install; finding instances needs the monitor's extra:
 pip install 'protonous[cli]'     # in the monitoring environment, not in the instances
 ```
 
+## The monitor
+
+```bash
+protonous                      # on the saved search paths (see below)
+protonous --path /mnt/traces   # only on this path, without saving it
+```
+
+A terminal UI listing every instance found, refreshed every second: runs done,
+failed and open, the tokens and cost providers reported, and when each database was
+last written, most recent first. `r` searches the paths again right away (they are
+also searched every 10 seconds), `q` quits. Instances it can't read show why.
+
 ## Reading one session
 
 ```bash

@@ -1,13 +1,15 @@
 """The `protonous` command.
 
+    protonous [--path PATH ...]                       the monitor's terminal UI
     protonous replay <session_id> [--db PATH] [--full]
     protonous instances [--path PATH ...]
     protonous paths add|remove <path>
     protonous paths list
 
-`instances` lists the trace databases under the saved search paths (or only under
-the given --path ones, for this command), one line each. `paths` manages the saved
-list (see monitor.config). These two need the `cli` extra; `replay` doesn't.
+With no command it opens the monitor (see monitor.app) on the saved search paths, or
+only on the --path ones. `instances` prints the same list as text, one line per
+trace database. `paths` manages the saved list (see monitor.config). All but
+`replay` need the `cli` extra.
 
 `replay` prints a session as one line per run and one line per event (what the
 agent thinks, each tool call with its result, its final answer). A step's request is
@@ -26,6 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from protonous import (
+    ConfigurationError,
     Message,
     ProtonousError,
     RequestDelta,
@@ -36,6 +39,8 @@ from protonous import (
     load_session,
 )
 from protonous.store import DEFAULT_PATH
+
+from .text import ago
 
 if TYPE_CHECKING:
     from .engine import InstanceSummary
@@ -147,7 +152,7 @@ def render_instances(summaries: list[InstanceSummary], now: datetime | None = No
         if usage:
             parts.append(usage)
         if summary.last_write is not None:
-            parts.append(f"written {_ago((now - summary.last_write).total_seconds())}")
+            parts.append(f"written {ago((now - summary.last_write).total_seconds())}")
         if summary.error is not None:
             parts.append(f"unreadable: {summary.error}")
         rows.append((summary.instance.name, " · ".join(parts), str(summary.instance.path)))
@@ -155,20 +160,13 @@ def render_instances(summaries: list[InstanceSummary], now: datetime | None = No
     return [f"{name:<{width}}  {details}  {path}" for name, details, path in rows]
 
 
-def _ago(seconds: float) -> str:
-    seconds = max(seconds, 0.0)
-    if seconds < 60:
-        return f"{seconds:.0f}s ago"
-    if seconds < 3600:
-        return f"{seconds / 60:.0f}m ago"
-    if seconds < 86400:
-        return f"{seconds / 3600:.0f}h ago"
-    return f"{seconds / 86400:.0f}d ago"
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="protonous")
-    commands = parser.add_subparsers(dest="command", required=True)
+    parser.add_argument(
+        "--path", action="append", type=Path, metavar="PATH", dest="monitor_paths",
+        help="monitor only this path, without saving it (repeatable)",
+    )
+    commands = parser.add_subparsers(dest="command")
 
     replay = commands.add_parser("replay", help="print a session, one line per event")
     replay.add_argument("session_id", help="the session's id")
@@ -194,6 +192,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         match args.command:
+            case None:
+                return _monitor(args.monitor_paths)
             case "replay":
                 session = load_session(args.session_id, db=args.db)
                 print("\n".join(render_session(session, full=args.full)))
@@ -207,14 +207,33 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _instances(paths: list[Path] | None) -> int:
+def _search_paths(paths: list[Path] | None) -> list[Path]:
     from . import config
-    from .engine import Engine
 
     search_paths = [config.absolute(p) for p in paths] if paths else config.load().paths
     if not search_paths:
-        print("protonous: no search paths; add one with: protonous paths add <dir>", file=sys.stderr)
-        return 1
+        raise ConfigurationError("no search paths; add one with: protonous paths add <dir>")
+    return search_paths
+
+
+def _monitor(paths: list[Path] | None) -> int:
+    from .engine import Engine
+
+    search_paths = _search_paths(paths)
+    try:
+        from .app import MonitorApp
+    except ImportError as e:
+        raise ConfigurationError(
+            "the monitor needs its extra: pip install 'protonous[cli]'"
+        ) from e
+    MonitorApp(Engine(search_paths)).run()
+    return 0
+
+
+def _instances(paths: list[Path] | None) -> int:
+    from .engine import Engine
+
+    search_paths = _search_paths(paths)
     engine = Engine(search_paths)
     for missing in engine.discovery.missing():
         print(f"protonous: not found: {missing}", file=sys.stderr)

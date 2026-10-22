@@ -14,6 +14,7 @@ dependencies = [
 [project.optional-dependencies]
 cli = [  # the monitor: what a monitoring environment adds; instances need none of it
     "platformdirs>=4",
+    "textual>=8.2,<9",
 ]
 dev = [
     "protonous[cli]",

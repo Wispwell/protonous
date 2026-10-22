@@ -177,3 +177,13 @@ def test_a_live_database_reads_from_a_read_only_directory(tmp_path):
                 assert store.counts()["sessions"] == 1
         finally:
             undo()
+
+
+def test_a_database_without_an_id_is_reported_clearly(tmp_path):
+    Store.open(tmp_path / "t.db").close()
+    with _raw(tmp_path / "t.db") as conn:
+        conn.execute("DROP TABLE info")  # as written before databases had ids
+    with Store.open(tmp_path / "t.db", readonly=True) as store, pytest.raises(
+        TraceFormatError, match="no database id"
+    ):
+        _ = store.id

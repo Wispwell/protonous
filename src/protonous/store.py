@@ -246,9 +246,14 @@ class Store:
     def id(self) -> str:
         """A random id given to the database when it was created: a file replaced by
         another at the same path has a different one."""
-        row = self._conn.execute("SELECT value FROM info WHERE key = 'id'").fetchone()
+        try:
+            row = self._conn.execute("SELECT value FROM info WHERE key = 'id'").fetchone()
+        except sqlite3.OperationalError:  # no info table
+            row = None
         if row is None:
-            raise TraceFormatError(f"{self.path}: no database id")
+            raise TraceFormatError(
+                f"{self.path}: no database id (written by a pre-release protonous; recreate it)"
+            )
         return str(row[0])
 
     def counts(self) -> dict[str, int]:

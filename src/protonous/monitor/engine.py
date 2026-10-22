@@ -36,7 +36,7 @@ class InstanceSummary(BaseModel):
     failed: int = 0
     open: int = 0
     usage: Usage = Usage()  # summed over every step read so far
-    last_write: datetime | None = None  # the newer of the database and its WAL file
+    last_write: datetime | None = None  # the newer of the database and its non-empty WAL
     error: str | None = None  # why the latest read failed; the counts are from before it
 
 
@@ -90,7 +90,9 @@ class Engine:
         counts = {status: 0 for status in ("done", "failed", "open")}
         for status in state.statuses.values():
             counts[status] += 1
-        last_write = max(mtime for mtime, _ in stats) / 1e9
+        (db_mtime, _), (wal_mtime, wal_size) = stats
+        # a reader opening an idle database creates an empty WAL file: not a write
+        last_write = max(db_mtime, wal_mtime if wal_size else 0) / 1e9
         return InstanceSummary(
             instance=instance,
             **counts,
