@@ -11,7 +11,7 @@ from protonous.errors import NotASessionError, ProviderError, SessionExistsError
 from protonous.layers import ContextWindow, SlidingWindowLayer, StaticLayer
 from protonous.model import Request, Step
 from protonous.tools import Tool
-from protonous.trace import Session, load_session, request_delta
+from protonous.trace import Session, load_session, read_changes, request_delta
 
 SYSTEM = Message(role=Role.SYSTEM, content="sys")
 CONFIG = OpenrouterConfig(model="x")
@@ -367,3 +367,65 @@ async def test_a_loaded_trace_has_its_deltas(tmp_path):
         )
     trace = load_session("s", db=db).runs[tracer.id]
     assert trace.deltas == [request_delta(steps[0]), request_delta(steps[1], steps[0])]
+
+
+# -- reading changes -------------------------------------------------------------------
+
+
+def _used(tokens):
+    return _done().model_copy(update={"usage": Usage(total_tokens=tokens, cost=tokens / 1000)})
+
+
+async def test_read_changes_follows_runs_and_steps_across_sessions(tmp_path):
+    db = tmp_path / "t.db"
+    model = model_for(ScriptedClient(_used(10), _used(20), _used(5)))
+    window, _ = _setup()
+    a = Session.create("a", db=db)
+    first = a.tracer()
+    first.step(await model.step(window))
+
+    changes = read_changes(db=db)
+    assert [(r.id, r.status) for r in changes.runs] == [(first.id, "open")]
+    assert [s.usage.total_tokens for s in changes.steps] == [10]
+    assert changes.cursor.open == (first.id,)
+
+    first.step(await model.step(window))
+    first.end("done")
+    with Session.create("b", db=db) as b:
+        second = b.tracer()
+        with pytest.raises(ProviderError), second.recording():
+            raise ProviderError("down")
+        b.tracer().step(await model.step(window))  # a third run, left open
+    a.close()
+
+    later = read_changes(changes.cursor, db=db)
+    assert [(r.id, r.session, r.status) for r in later.runs] == [
+        (first.id, "a", "done"),  # re-read because it was open
+        (second.id, "b", "failed"),
+        (second.id + 1, "b", "open"),
+    ]
+    assert [s.usage.total_tokens for s in later.steps] == [20, 5]
+    assert later.cursor.open == (second.id + 1,)
+
+    nothing = read_changes(later.cursor, db=db)
+    assert [r.id for r in nothing.runs] == [second.id + 1] and nothing.steps == ()
+    assert nothing.cursor.run == later.cursor.run  # re-reading open runs never moves it back
+    assert nothing.cursor.step == later.cursor.step
+
+
+def test_read_changes_of_an_empty_database(tmp_path):
+    Session.create("s", db=tmp_path / "t.db").close()
+    changes = read_changes(db=tmp_path / "t.db")
+    assert changes.runs == () and changes.steps == () and not changes.reset
+    assert changes.cursor.database is not None and changes.cursor.run == changes.cursor.step == 0
+
+
+def test_a_cursor_from_another_database_starts_over(tmp_path):
+    for name, sessions in (("a.db", 3), ("b.db", 1)):
+        for i in range(sessions):
+            with Session.create(f"s{i}", db=tmp_path / name) as session:
+                session.tracer().end("done")
+    cursor = read_changes(db=tmp_path / "a.db").cursor
+    changes = read_changes(cursor, db=tmp_path / "b.db")
+    assert changes.reset and [r.id for r in changes.runs] == [1]
+    assert not read_changes(changes.cursor, db=tmp_path / "b.db").reset

@@ -6,6 +6,7 @@ from protonous import ConfigurationError, Session
 from protonous.monitor import config
 from protonous.monitor.cli import main
 from protonous.monitor.discovery import Discovery
+from protonous.monitor.engine import Engine
 
 
 @pytest.fixture(autouse=True)
@@ -155,8 +156,8 @@ def test_instances_uses_the_saved_paths(tmp_path, capsys):
     assert "not found:" in captured.err
     assert "1 instance(s) under 2 search path(s)" in captured.out
     line = captured.out.splitlines()[1]
-    assert line.startswith("run-a  2 session(s) · 2 run(s) · 0 step(s) · ")
-    assert "written " in line and line.endswith("protonous.db")
+    assert line.startswith("run-a  2 done · 0 failed · 0 open · written ")
+    assert line.endswith("protonous.db")
 
 
 def test_instances_path_overrides_the_saved_list_without_saving(tmp_path, capsys):
@@ -168,3 +169,120 @@ def test_instances_path_overrides_the_saved_list_without_saving(tmp_path, capsys
     out = capsys.readouterr().out
     assert "b  " in out and "a  " not in out
     assert config.load().paths == [(tmp_path / "saved").resolve()]
+
+
+# -- engine ----------------------------------------------------------------------------
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+def _usage_step(tokens):
+    from fakes import REQUEST
+
+    from protonous import Message, Role, Step, Usage
+
+    reply = Message(role=Role.ASSISTANT, content="ok", usage=Usage(total_tokens=tokens, cost=tokens / 1000))
+    return Step(request=REQUEST, assistant=reply)
+
+
+def test_a_summary_counts_runs_by_status_and_sums_usage(tmp_path):
+    db = tmp_path / "traces" / "a" / "protonous.db"
+    db.parent.mkdir(parents=True)
+    with Session.create("one", db=db) as session:
+        done = session.tracer()
+        done.step(_usage_step(100))
+        done.end("done")
+        session.tracer().error(RuntimeError("boom"))
+    with Session.create("two", db=db) as session:
+        session.tracer().step(_usage_step(50))  # left open
+    [summary] = Engine([tmp_path / "traces"]).poll()
+    assert (summary.done, summary.failed, summary.open) == (1, 1, 1)
+    assert summary.usage.total_tokens == 150 and summary.usage.cost == pytest.approx(0.15)
+    assert summary.last_write is not None and summary.error is None
+
+
+def test_polls_pick_up_what_changed(tmp_path):
+    db = tmp_path / "a" / "protonous.db"
+    db.parent.mkdir()
+    session = Session.create("s", db=db)
+    tracer = session.tracer()
+    tracer.step(_usage_step(10))
+    engine = Engine([tmp_path])
+    [first] = engine.poll()
+    assert (first.done, first.open, first.usage.total_tokens) == (0, 1, 10)
+
+    tracer.step(_usage_step(5))
+    tracer.end("done")
+    session.tracer()  # another run starts
+    [second] = engine.poll()
+    assert (second.done, second.open, second.usage.total_tokens) == (1, 1, 15)
+    session.close()
+
+
+def test_an_unchanged_database_is_not_read_again(tmp_path, monkeypatch):
+    from protonous.monitor import engine as module
+
+    _instance(tmp_path / "a" / "protonous.db")
+    reads = []
+    real = module.read_changes
+    monkeypatch.setattr(module, "read_changes", lambda *a, **k: reads.append(1) or real(*a, **k))
+    engine = Engine([tmp_path])
+    for _ in range(3):
+        engine.poll()
+    # the first read can create -wal/-shm next to an idle database, which counts as a
+    # change once; after that, nothing is read
+    assert len(reads) <= 2
+    before = len(reads)
+    engine.poll()
+    assert len(reads) == before
+
+
+def test_new_instances_appear_on_rescan_or_refresh(tmp_path):
+    clock = Clock()
+    _instance(tmp_path / "a" / "protonous.db")
+    engine = Engine([tmp_path], rescan_every=10, clock=clock)
+    assert [s.instance.name for s in engine.poll()] == ["a"]
+    _instance(tmp_path / "b" / "protonous.db")
+    clock.now = 5
+    assert [s.instance.name for s in engine.poll()] == ["a"]  # not yet rescanned
+    clock.now = 10
+    assert [s.instance.name for s in engine.poll()] == ["a", "b"]
+    _instance(tmp_path / "c" / "protonous.db")
+    engine.refresh()
+    assert [s.instance.name for s in engine.poll()] == ["a", "b", "c"]
+
+
+def test_a_replaced_database_starts_over(tmp_path):
+    db = _instance(tmp_path / "a" / "protonous.db", sessions=3)
+    engine = Engine([tmp_path], rescan_every=0)
+    assert engine.poll()[0].done == 3
+    for f in db.parent.iterdir():
+        f.unlink()
+    _instance(db, sessions=1)  # a new file at the same path: run ids start over
+    assert engine.poll()[0].done == 1
+
+
+def test_an_unreadable_database_reports_its_error_and_keeps_its_counts(tmp_path, monkeypatch):
+    from protonous.monitor import engine as module
+
+    db = _instance(tmp_path / "a" / "protonous.db")
+    engine = Engine([tmp_path])
+    assert engine.poll()[0].done == 1
+
+    def fail(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(module, "read_changes", fail)
+    with Session.open("s0", db=db) as session:
+        session.tracer().end("done")
+    [summary] = engine.poll()
+    assert summary.done == 1 and summary.error == "OperationalError: database is locked"
+    monkeypatch.undo()
+    [summary] = engine.poll()  # retried, since the failed read wasn't recorded
+    assert summary.done == 2 and summary.error is None

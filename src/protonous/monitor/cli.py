@@ -21,7 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -38,7 +38,7 @@ from protonous import (
 from protonous.store import DEFAULT_PATH
 
 if TYPE_CHECKING:
-    from .discovery import Instance
+    from .engine import InstanceSummary
 
 WIDTH = 160
 
@@ -137,54 +137,22 @@ def _cut(text: str, full: bool) -> str:
     return flat if len(flat) <= WIDTH else flat[: WIDTH - 1] + "…"
 
 
-def render_instances(instances: list[Instance], now: float | None = None) -> list[str]:
-    """One line per instance: name, sizes, last write, path."""
-    from protonous.store import Store
-
-    now = time.time() if now is None else now
+def render_instances(summaries: list[InstanceSummary], now: datetime | None = None) -> list[str]:
+    """One line per instance: name, runs by status, usage, last write, path."""
+    now = now or datetime.now(UTC)
     rows = []
-    for instance in instances:
-        try:
-            with Store.open(instance.path, readonly=True) as store:
-                counts = store.counts()
-        except ProtonousError as e:
-            rows.append((instance.name, f"unreadable: {e}", "", str(instance.path)))
-            continue
-        size = sum(_size(instance.path, suffix) for suffix in ("", "-wal"))
-        written = max(_mtime(instance.path, suffix) for suffix in ("", "-wal"))
-        details = (
-            f"{counts['sessions']} session(s) · {counts['runs']} run(s) · "
-            f"{counts['steps']} step(s) · {_bytes_text(size)}"
-        )
-        rows.append((instance.name, details, f"written {_ago(now - written)}", str(instance.path)))
-    width = max((len(row[0]) for row in rows), default=0)
-    return [f"{name:<{width}}  {' · '.join(p for p in (details, written) if p)}  {path}"
-            for name, details, written, path in rows]
-
-
-def _size(path: Path, suffix: str) -> int:
-    try:
-        return path.with_name(path.name + suffix).stat().st_size
-    except OSError:
-        return 0
-
-
-def _mtime(path: Path, suffix: str) -> float:
-    try:
-        return path.with_name(path.name + suffix).stat().st_mtime
-    except OSError:
-        return 0.0
-
-
-def _bytes_text(size: int) -> str:
-    if size < 1024:
-        return f"{size} B"
-    value = float(size)
-    for unit in ("KB", "MB", "GB"):
-        value /= 1024
-        if value < 1024 or unit == "GB":
-            break
-    return f"{value:.1f} {unit}"
+    for summary in summaries:
+        parts = [f"{summary.done} done", f"{summary.failed} failed", f"{summary.open} open"]
+        usage = _usage_text(summary.usage).removeprefix(" · ")
+        if usage:
+            parts.append(usage)
+        if summary.last_write is not None:
+            parts.append(f"written {_ago((now - summary.last_write).total_seconds())}")
+        if summary.error is not None:
+            parts.append(f"unreadable: {summary.error}")
+        rows.append((summary.instance.name, " · ".join(parts), str(summary.instance.path)))
+    width = max((len(name) for name, _, _ in rows), default=0)
+    return [f"{name:<{width}}  {details}  {path}" for name, details, path in rows]
 
 
 def _ago(seconds: float) -> str:
@@ -241,18 +209,18 @@ def main(argv: list[str] | None = None) -> int:
 
 def _instances(paths: list[Path] | None) -> int:
     from . import config
-    from .discovery import Discovery
+    from .engine import Engine
 
     search_paths = [config.absolute(p) for p in paths] if paths else config.load().paths
     if not search_paths:
         print("protonous: no search paths; add one with: protonous paths add <dir>", file=sys.stderr)
         return 1
-    discovery = Discovery(search_paths)
-    for missing in discovery.missing():
+    engine = Engine(search_paths)
+    for missing in engine.discovery.missing():
         print(f"protonous: not found: {missing}", file=sys.stderr)
-    found = discovery.scan()
-    print(f"{len(found)} instance(s) under {len(search_paths)} search path(s)")
-    for line in render_instances(found):
+    summaries = engine.poll()
+    print(f"{len(summaries)} instance(s) under {len(search_paths)} search path(s)")
+    for line in render_instances(summaries):
         print(line)
     return 0
 

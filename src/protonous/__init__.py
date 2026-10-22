@@ -43,19 +43,27 @@ from .model import Model, ReplyStream, Request, Step
 from .settings import Settings, get_settings
 from .tools import Tool, Toolbox, run_tools, tool
 from .trace import (
+    ChangeCursor,
+    Changes,
     RequestDelta,
     RunError,
+    RunInfo,
+    RunStatus,
     Session,
     SessionTrace,
+    StepUsage,
     Trace,
     Tracer,
     load_session,
+    read_changes,
     request_delta,
 )
 
 __version__ = "0.1.0"
 
 __all__ = [
+    "ChangeCursor",
+    "Changes",
     "ConfigurationError",
     "ContextWindow",
     "Layer",
@@ -74,6 +82,8 @@ __all__ = [
     "RequestDelta",
     "Role",
     "RunError",
+    "RunInfo",
+    "RunStatus",
     "Session",
     "SessionExistsError",
     "SessionTrace",
@@ -82,6 +92,7 @@ __all__ = [
     "SlidingWindowLayer",
     "StaticLayer",
     "Step",
+    "StepUsage",
     "StreamIncompleteError",
     "Tool",
     "ToolCall",
@@ -98,6 +109,7 @@ __all__ = [
     "collect",
     "get_settings",
     "load_session",
+    "read_changes",
     "request_delta",
     "run_tools",
     "tool",

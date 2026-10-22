@@ -63,9 +63,13 @@ protonous instances --path /mnt/traces         # only under this path, without s
 
 ```
 2 instance(s) under 1 search path(s)
-deep/run-b/exp1  3 session(s) · 3 run(s) · 12 step(s) · 84.0 KB · written 2m ago  /…/deep/run-b/exp1.db
-run-a            3 session(s) · 3 run(s) · 12 step(s) · 84.0 KB · written 5s ago  /…/run-a/protonous.db
+deep/run-b/exp1  3 done · 0 failed · 0 open · 11,442 tokens (10,628 in, 814 out) · $0.0062 · written 14m ago  /…/exp1.db
+run-a            2 done · 1 failed · 1 open · 8,120 tokens (7,511 in, 609 out) · $0.0044 · written 5s ago  /…/protonous.db
 ```
+
+Each line holds facts only: runs by status (`open` means not ended yet: running, or
+killed; the database can't tell which), the usage providers reported for their
+steps, and when the database was last written.
 
 - Every `*.db` file under a search path is a candidate. A file counts if it is a
   protonous trace database (checked by its header, then its schema, read-only);

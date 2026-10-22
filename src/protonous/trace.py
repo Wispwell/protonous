@@ -25,7 +25,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict
 from pydantic_core import to_jsonable_python
@@ -103,15 +103,32 @@ def _message_key(message: Message) -> str:
     return dumps(normalize_in([message]))
 
 
-class Trace(BaseModel):
+RunStatus = Literal["done", "failed", "open"]
+
+
+class RunInfo(BaseModel):
+    """A run without its steps: what it is and where it stands."""
+
     id: int
     session: str
     meta: dict[str, Any]
     started: datetime
     ended: datetime | None  # None: still running, or killed
-    steps: list[Step]
     stop_reason: str | None  # what tracer.end got
     error: RunError | None  # set if the run raised inside tracer.recording()
+
+    @property
+    def status(self) -> RunStatus:
+        """`failed` if it raised inside recording(), `done` if tracer.end was called,
+        `open` otherwise: still running, or killed. The database can't tell those two
+        apart, so it doesn't try."""
+        if self.error is not None:
+            return "failed"
+        return "done" if self.stop_reason is not None else "open"
+
+
+class Trace(RunInfo):
+    steps: list[Step]
 
     @property
     def usage(self) -> Usage:
@@ -273,15 +290,95 @@ def _trace(
 ) -> Trace:
     step_docs = store.steps(run_id)
     objects.fetch(h for step in step_docs for h in _hashes(step))
-    return Trace(
+    info = _run_info(run_id, session_id, doc)
+    return Trace(**dict(info), steps=[objects.step(step) for step in step_docs])
+
+
+def _run_info(run_id: int, session_id: str, doc: Document) -> RunInfo:
+    return RunInfo(
         id=run_id,
         session=session_id,
         meta=doc["meta"],
         started=doc["started"],
         ended=doc.get("ended"),
-        steps=[objects.step(step) for step in step_docs],
         stop_reason=doc.get("stop_reason"),
         error=doc.get("error"),
+    )
+
+
+class StepUsage(BaseModel):
+    """A step reduced to what it consumed (its reply's provider-reported usage)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: int  # the step's id in the database: the order steps were written
+    run: int
+    usage: Usage
+
+
+class ChangeCursor(BaseModel):
+    """Where read_changes left off in one database. Start from `ChangeCursor()`."""
+
+    model_config = ConfigDict(frozen=True)
+
+    database: str | None = None  # the database's id (Store.id)
+    run: int = 0  # the highest run id read
+    step: int = 0  # the highest step id read
+    open: tuple[int, ...] = ()  # runs that were open: read again next time
+
+
+class Changes(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    runs: tuple[RunInfo, ...]  # new runs, and the current state of runs that were open
+    steps: tuple[StepUsage, ...]  # steps written since the cursor, in order
+    cursor: ChangeCursor  # pass it to the next read_changes
+    reset: bool = False  # the cursor was from another database: this reads everything
+
+
+def read_changes(
+    cursor: ChangeCursor | None = None, *, db: str | Path = DEFAULT_PATH
+) -> Changes:
+    """What changed in a database since `cursor`, across all its sessions: for
+    watching databases without loading them whole. Reads one consistent snapshot
+    from a read-only connection, and only rows past the cursor (plus the runs that
+    were still open). A cursor from another database (the file was replaced) is
+    ignored, and `reset` says so."""
+    cursor = cursor or ChangeCursor()
+    with Store.open(db, readonly=True) as store, store.reading():
+        database = store.id
+        reset = cursor.database is not None and cursor.database != database
+        if reset or cursor.database is None:
+            cursor = ChangeCursor(database=database)
+        run_rows = [*store.runs_by_id(cursor.open), *store.runs_after(cursor.run)]
+        step_rows = store.steps_after(cursor.step)
+        wanted: dict[str, list[str]] = {}
+        for _, _, session, doc in step_rows:
+            wanted.setdefault(session, []).append(doc["assistant"])
+        replies = {
+            (session, h): reply
+            for session, hashes in wanted.items()
+            for h, (_, reply) in store.objects(session, hashes).items()
+        }
+    runs = tuple(_run_info(i, session, doc) for i, session, doc in run_rows)
+    steps = []
+    for step_id, run_id, session, doc in step_rows:
+        reply = replies.get((session, doc["assistant"]))
+        if reply is None:
+            raise TraceFormatError(f"step {step_id}: missing object {doc['assistant']}")
+        steps.append(
+            StepUsage(id=step_id, run=run_id, usage=Usage.model_validate(reply.get("usage") or {}))
+        )
+    return Changes(
+        runs=runs,
+        steps=tuple(steps),
+        reset=reset,
+        cursor=ChangeCursor(
+            database=database,
+            run=max((cursor.run, *(r.id for r in runs))),
+            step=steps[-1].id if steps else cursor.step,
+            open=tuple(r.id for r in runs if r.status == "open"),
+        ),
     )
 
 

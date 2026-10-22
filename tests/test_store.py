@@ -18,7 +18,15 @@ def test_a_new_database_gets_the_schema_in_wal_mode(tmp_path):
         assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
         tables = {name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert tables == {"sessions", "runs", "steps", "objects"}
+    assert tables == {"sessions", "runs", "steps", "objects", "info"}
+
+
+def test_each_database_gets_its_own_id(tmp_path):
+    with Store.open(tmp_path / "a.db") as a, Store.open(tmp_path / "b.db") as b:
+        first, second = a.id, b.id
+    assert len(first) == 32 and first != second
+    with Store.open(tmp_path / "a.db", readonly=True) as again:
+        assert again.id == first
 
 
 def test_a_newer_schema_is_refused(tmp_path):

@@ -6,6 +6,7 @@ objects addressed by the hash of their content.
     runs(id INTEGER PRIMARY KEY, session, data)          ids assigned by SQLite
     steps(id INTEGER PRIMARY KEY, run, idx, data)        UNIQUE (run, idx)
     objects(session, hash, kind, data)                   PRIMARY KEY (session, hash)
+    info(key, value)                                     the database's own facts: its id
 
 Only keys and ordering are columns; everything else is JSON text in `data`, readable
 with SQLite's JSON functions (`data->>'$.meta.label'`, `json_each`).
@@ -27,6 +28,7 @@ import hashlib
 import json
 import sqlite3
 import time
+import uuid
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from types import TracebackType
@@ -61,6 +63,7 @@ CREATE TABLE objects (
     data TEXT NOT NULL,
     PRIMARY KEY (session, hash)
 );
+CREATE TABLE info (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
 Document = dict[str, Any]
@@ -129,6 +132,9 @@ class Store:
             for statement in _SCHEMA.split(";"):
                 if statement.strip():
                     self._conn.execute(statement)
+            self._conn.execute(
+                "INSERT INTO info (key, value) VALUES ('id', ?)", (uuid.uuid4().hex,)
+            )
             self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         self._enable_wal()
 
@@ -236,6 +242,15 @@ class Store:
         snapshot. It ends with the block; don't hold it across waits."""
         return _Transaction(self._conn, "BEGIN")
 
+    @property
+    def id(self) -> str:
+        """A random id given to the database when it was created: a file replaced by
+        another at the same path has a different one."""
+        row = self._conn.execute("SELECT value FROM info WHERE key = 'id'").fetchone()
+        if row is None:
+            raise TraceFormatError(f"{self.path}: no database id")
+        return str(row[0])
+
     def counts(self) -> dict[str, int]:
         """Rows per table: sessions, runs, steps, objects (one snapshot)."""
         row = self._conn.execute(
@@ -256,6 +271,36 @@ class Store:
             "SELECT id, data FROM runs WHERE session = ? ORDER BY id", (session_id,)
         )
         return [(run_id, _load(data)) for run_id, data in rows]
+
+    def runs_after(self, run_id: int) -> list[tuple[int, str, Document]]:
+        """(id, session, document) of every run with an id above `run_id`, in order."""
+        rows = self._conn.execute(
+            "SELECT id, session, data FROM runs WHERE id > ? ORDER BY id", (run_id,)
+        )
+        return [(i, session, _load(data)) for i, session, data in rows]
+
+    def runs_by_id(self, run_ids: Iterable[int]) -> list[tuple[int, str, Document]]:
+        """(id, session, document) of the given runs that exist, in id order."""
+        wanted = list(dict.fromkeys(run_ids))
+        found: list[tuple[int, str, Document]] = []
+        for start in range(0, len(wanted), _IN_CHUNK):
+            chunk = wanted[start : start + _IN_CHUNK]
+            marks = ",".join("?" * len(chunk))
+            rows = self._conn.execute(
+                f"SELECT id, session, data FROM runs WHERE id IN ({marks})", chunk
+            )
+            found.extend((i, session, _load(data)) for i, session, data in rows)
+        return sorted(found, key=lambda row: row[0])
+
+    def steps_after(self, step_id: int) -> list[tuple[int, int, str, Document]]:
+        """(id, run, session, document) of every step with an id above `step_id`, in
+        the order they were written."""
+        rows = self._conn.execute(
+            "SELECT s.id, s.run, r.session, s.data FROM steps s JOIN runs r ON r.id = s.run"
+            " WHERE s.id > ? ORDER BY s.id",
+            (step_id,),
+        )
+        return [(i, run, session, _load(data)) for i, run, session, data in rows]
 
     def steps(self, run_id: int) -> list[Document]:
         """The run's step documents, in order."""

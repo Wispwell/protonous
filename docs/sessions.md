@@ -45,6 +45,7 @@ runs(id, session, data)     {"meta", "started"} + {"ended", "stop_reason"}
 steps(id, run, idx, data)   {"request": {"messages": [h, ...], "config": h, "tools": [h, ...]},
                              "assistant": h, "tool_results": [h, ...]}
 objects(session, hash, kind, data)    kind: message | config | tool
+info(key, value)            the database's id, random at creation
 ```
 
 Only keys and ordering are columns; the rest is JSON, which SQLite can query
@@ -68,6 +69,7 @@ s.meta                                 # dict
 s.runs                                 # dict[int, Trace], in the order they started
 trace = s.runs[1]
 trace.steps                            # list[Step], exactly as recorded, requests included
+trace.status                           # "done" | "failed" | "open" (still running, or killed)
 trace.stop_reason                      # what tracer.end got, or None
 trace.error                            # RunError(type, message, traceback) | None
 trace.started, trace.ended             # ended is None while running (or if killed)
@@ -78,6 +80,26 @@ s.usage                                # Usage summed over the whole session
 
 A session is loaded from one consistent snapshot, and steps that share a message
 share one `Message` object. For reading a session at a glance, see [cli](cli.md).
+
+## Reading changes
+
+To watch a database without loading it whole, read what changed since a cursor:
+
+```python
+changes = read_changes(db="protonous.db")              # everything, the first time
+changes.runs       # RunInfo for new runs, and the current state of runs that were open
+changes.steps      # StepUsage(id, run, usage) for each step written since
+later = read_changes(changes.cursor, db="protonous.db")   # only what's new since
+```
+
+It reads only rows past the cursor, plus the runs that were still open, from one
+snapshot, read-only. Each database has a random id, kept in the cursor: a cursor
+from another file at the same path (the database was replaced) is ignored, the read
+starts over, and `changes.reset` says so. The monitor is built on it.
+
+`RunInfo.status` is `done` (tracer.end was called), `failed` (it raised inside
+`recording()`), or `open`. An open run may be running, or its process may have been
+killed: the database can't tell which, so it doesn't guess.
 
 ## Request deltas
 

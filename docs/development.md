@@ -52,6 +52,7 @@ src/protonous/
     cli.py        the `protonous` command
     config.py     the saved search paths (monitor.json)
     discovery.py  finding trace databases under the search paths
+    engine.py     a summary per instance, kept current through a cursor per database
   settings.py     connection secrets from .env
 examples/
   demo.py         everything end to end
