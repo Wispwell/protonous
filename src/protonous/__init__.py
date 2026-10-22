@@ -1,8 +1,13 @@
 """protonous: a lightweight agent framework over OpenRouter.
 
-Everything an agent is built from, importable from the top level:
+Everything an agent is built from is at the top level:
 
-    from protonous import Model, OpenrouterClient, OpenrouterConfig, Toolbox, get_settings
+    import protonous
+
+    model = protonous.Model(
+        protonous.OpenrouterClient(protonous.get_settings()),
+        protonous.OpenrouterConfig(model="..."),
+    )
 
 Lower-level pieces stay in their modules: `protonous.tools` (by_name, execute),
 `protonous.normalizers` (the provider wire format), `protonous.cli`.

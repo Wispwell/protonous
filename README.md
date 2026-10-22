@@ -3,23 +3,21 @@
 A lightweight agent framework over OpenRouter: typed context, one provider layer, traced runs, and a loop you write yourself.
 
 ```python
-from protonous import (
-    ContextWindow, Message, Model, OpenrouterClient, OpenrouterConfig, Role,
-    Session, SlidingWindowLayer, StaticLayer, Toolbox, get_settings,
-)
+import protonous
 
-tools = Toolbox()
+tools = protonous.Toolbox()
 
 @tools.tool
 async def add(a: float, b: float) -> str:
     """Add two numbers."""
     return str(a + b)
 
-model = Model(OpenrouterClient(get_settings()), OpenrouterConfig(model="..."))
-history = SlidingWindowLayer()
-history.add(Message(role=Role.USER, content="Compute (17 + 25) * 3."))
-window = ContextWindow(layers=[StaticLayer([system_prompt]), history])
-tracer = Session.create("demo").tracer()           # traces go to ./protonous.db
+client = protonous.OpenrouterClient(protonous.get_settings())
+model = protonous.Model(client, protonous.OpenrouterConfig(model="..."))
+history = protonous.SlidingWindowLayer()
+history.add(protonous.Message(role=protonous.Role.USER, content="Compute (17 + 25) * 3."))
+window = protonous.ContextWindow(layers=[protonous.StaticLayer([system_prompt]), history])
+tracer = protonous.Session.create("demo").tracer()   # traces go to ./protonous.db
 
 with tracer.recording():
     for _ in range(20):

@@ -16,22 +16,8 @@ from typing import Annotated
 
 from pydantic import Field
 
-from protonous import (
-    ContextWindow,
-    Message,
-    Model,
-    OpenrouterClient,
-    OpenrouterConfig,
-    Role,
-    Session,
-    SingleMessageLayer,
-    SlidingWindowLayer,
-    StaticLayer,
-    Toolbox,
-    get_settings,
-    load_session,
-)
-from protonous.cli import render_session
+import protonous
+import protonous.cli
 
 SYSTEM = (
     "You are a careful assistant. Use the tools for every calculation, and record "
@@ -43,7 +29,7 @@ TASK = "Compute (17 + 25) * 3. Write the result to the notepad, then state it."
 # -- tools ------------------------------------------------------------------------
 
 notepad: list[str] = []
-tools = Toolbox()
+tools = protonous.Toolbox()
 
 
 @tools.tool
@@ -67,23 +53,24 @@ async def write_note(text: Annotated[str, Field(description="What to write down.
 
 # -- context ----------------------------------------------------------------------
 
-def notepad_state() -> Message:
+def notepad_state() -> protonous.Message:
     lines = "\n".join(f"- {line}" for line in notepad) or "(empty)"
-    return Message(role=Role.SYSTEM, content=f"Notepad contents:\n{lines}")
+    return protonous.Message(role=protonous.Role.SYSTEM, content=f"Notepad contents:\n{lines}")
 
 
 async def main(model_id: str) -> None:
-    history = SlidingWindowLayer()
-    history.add(Message(role=Role.USER, content=TASK))
-    state = SingleMessageLayer()  # last, so refreshing it never invalidates the cached prefix
+    history = protonous.SlidingWindowLayer()
+    history.add(protonous.Message(role=protonous.Role.USER, content=TASK))
+    # last, so refreshing it never invalidates the cached prefix
+    state = protonous.SingleMessageLayer()
     state.add(notepad_state())
-    window = ContextWindow(
-        layers=[StaticLayer([Message(role=Role.SYSTEM, content=SYSTEM)]), history, state]
-    )
+    system = protonous.Message(role=protonous.Role.SYSTEM, content=SYSTEM)
+    window = protonous.ContextWindow(layers=[protonous.StaticLayer([system]), history, state])
 
-    config = OpenrouterConfig(model=model_id, max_tokens=2048, reasoning_effort="low")
-    model = Model(OpenrouterClient(get_settings()), config)
-    session = Session.create(f"demo-{datetime.now(UTC):%Y%m%d-%H%M%S}", {"demo": "notepad"})
+    config = protonous.OpenrouterConfig(model=model_id, max_tokens=2048, reasoning_effort="low")
+    model = protonous.Model(protonous.OpenrouterClient(protonous.get_settings()), config)
+    session_id = f"demo-{datetime.now(UTC):%Y%m%d-%H%M%S}"
+    session = protonous.Session.create(session_id, {"demo": "notepad"})
     tracer = session.tracer(meta={"task": TASK})  # each step records its own request
 
     # -- the agent loop: ours to write ----------------------------------------------
@@ -101,7 +88,7 @@ async def main(model_id: str) -> None:
     session.close()
 
     # -- read the session back (same view as `protonous replay <session_id>`) --
-    print("\n".join(render_session(load_session(session.id))))
+    print("\n".join(protonous.cli.render_session(protonous.load_session(session.id))))
     print(f"\nnotepad: {notepad}")
     print(f"stop reason: {stop}")
 

@@ -109,14 +109,14 @@ which one it is:
   disguised as world failures.
 
 ```python
-from protonous import ToolError
+import protonous
 
 @tools.tool
 async def read_file(path: str) -> str:
     """Read a text file."""
     if not Path(path).exists():
-        raise ToolError(f"no such file: {path}")   # the agent reads: Error: no such file: ...
-    return Path(path).read_text()                  # a bug in here fails the run, loudly
+        raise protonous.ToolError(f"no such file: {path}")   # the agent reads: Error: no such file: ...
+    return Path(path).read_text()                            # a bug in here fails the run, loudly
 ```
 
 What the model gets back:
