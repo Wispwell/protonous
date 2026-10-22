@@ -144,10 +144,15 @@ class Trace(RunInfo):
         ]
 
 
-class SessionTrace(BaseModel):
+class SessionInfo(BaseModel):
+    """A session without its runs."""
+
     id: str
     created: datetime
     meta: dict[str, Any]
+
+
+class SessionTrace(SessionInfo):
     runs: dict[int, Trace]  # by run id, in the order they started
 
     @property
@@ -285,6 +290,24 @@ def load_session(session_id: str, *, db: str | Path = DEFAULT_PATH) -> SessionTr
     return SessionTrace(id=session_id, created=doc["created"], meta=doc["meta"], runs=runs)
 
 
+def load_sessions(*, db: str | Path = DEFAULT_PATH) -> list[SessionInfo]:
+    """Every session in the database, without their runs, in the order they were
+    created. Read-only."""
+    with Store.open(db, readonly=True) as store:
+        rows = store.sessions()
+    return [SessionInfo(id=i, created=doc["created"], meta=doc["meta"]) for i, doc in rows]
+
+
+def load_run(run_id: int, *, db: str | Path = DEFAULT_PATH) -> Trace:
+    """One run with all its steps, read from one consistent snapshot. Read-only."""
+    with Store.open(db, readonly=True) as store, store.reading():
+        rows = store.runs_by_id([run_id])
+        if not rows:
+            raise TraceFormatError(f"{db}: no run {run_id}")
+        _, session_id, doc = rows[0]
+        return _trace(store, _Objects(store, session_id), session_id, run_id, doc)
+
+
 def _trace(
     store: Store, objects: _Objects, session_id: str, run_id: int, doc: Document
 ) -> Trace:
@@ -306,14 +329,16 @@ def _run_info(run_id: int, session_id: str, doc: Document) -> RunInfo:
     )
 
 
-class StepUsage(BaseModel):
-    """A step reduced to what it consumed (its reply's provider-reported usage)."""
+class StepSummary(BaseModel):
+    """A step reduced to what a monitor shows of it without loading it."""
 
     model_config = ConfigDict(frozen=True)
 
     id: int  # the step's id in the database: the order steps were written
     run: int
-    usage: Usage
+    model: str  # the config's model id
+    usage: Usage  # the reply's provider-reported usage
+    at: datetime  # when the reply was assembled
 
 
 class ChangeCursor(BaseModel):
@@ -331,7 +356,7 @@ class Changes(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     runs: tuple[RunInfo, ...]  # new runs, and the current state of runs that were open
-    steps: tuple[StepUsage, ...]  # steps written since the cursor, in order
+    steps: tuple[StepSummary, ...]  # steps written since the cursor, in order
     cursor: ChangeCursor  # pass it to the next read_changes
     reset: bool = False  # the cursor was from another database: this reads everything
 
@@ -354,20 +379,27 @@ def read_changes(
         step_rows = store.steps_after(cursor.step)
         wanted: dict[str, list[str]] = {}
         for _, _, session, doc in step_rows:
-            wanted.setdefault(session, []).append(doc["assistant"])
-        replies = {
-            (session, h): reply
+            wanted.setdefault(session, []).extend((doc["assistant"], doc["request"]["config"]))
+        found = {
+            (session, h): obj
             for session, hashes in wanted.items()
-            for h, (_, reply) in store.objects(session, hashes).items()
+            for h, (_, obj) in store.objects(session, hashes).items()
         }
     runs = tuple(_run_info(i, session, doc) for i, session, doc in run_rows)
     steps = []
     for step_id, run_id, session, doc in step_rows:
-        reply = replies.get((session, doc["assistant"]))
-        if reply is None:
-            raise TraceFormatError(f"step {step_id}: missing object {doc['assistant']}")
+        reply = found.get((session, doc["assistant"]))
+        config = found.get((session, doc["request"]["config"]))
+        if reply is None or config is None:
+            raise TraceFormatError(f"step {step_id}: missing objects")
         steps.append(
-            StepUsage(id=step_id, run=run_id, usage=Usage.model_validate(reply.get("usage") or {}))
+            StepSummary(
+                id=step_id,
+                run=run_id,
+                model=config["model"],
+                usage=Usage.model_validate(reply.get("usage") or {}),
+                at=reply["timestamp"],
+            )
         )
     return Changes(
         runs=runs,

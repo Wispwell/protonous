@@ -264,6 +264,11 @@ class Store:
         ).fetchone()
         return dict(zip(("sessions", "runs", "steps", "objects"), row, strict=True))
 
+    def sessions(self) -> list[tuple[str, Document]]:
+        """(id, document) of every session, in the order they were created."""
+        rows = self._conn.execute("SELECT id, data FROM sessions ORDER BY rowid")
+        return [(session_id, _load(data)) for session_id, data in rows]
+
     def session(self, session_id: str) -> Document | None:
         row = self._conn.execute(
             "SELECT data FROM sessions WHERE id = ?", (session_id,)

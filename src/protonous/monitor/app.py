@@ -2,8 +2,8 @@
 
 The instances screen lists every instance under the search paths, refreshed every
 `interval` seconds: runs by status, reported usage, and when each database was last
-written, most recent first. Polling runs in a worker thread, one poll at a time, so
-reading databases never blocks the screen.
+written, most recent first. Enter opens one (see monitor.instance). Polling runs in
+a worker thread, one poll at a time, so reading databases never blocks the screen.
 """
 from __future__ import annotations
 
@@ -19,7 +19,9 @@ from textual.binding import Binding, BindingType
 from textual.screen import Screen
 from textual.widgets import DataTable, Footer, Header, Static
 
+from .discovery import Instance
 from .engine import Engine, InstanceSummary
+from .instance import InstanceScreen
 from .text import ago
 
 POLL_EVERY = 1.0  # seconds
@@ -47,6 +49,7 @@ class InstancesScreen(Screen[None]):
         self.engine = engine
         self.interval = interval
         self._polling = False
+        self._instances: dict[str, Instance] = {}  # by path, as last shown
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -97,6 +100,7 @@ class InstancesScreen(Screen[None]):
         if table.row_count:
             selected = table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value
         table.clear()
+        self._instances = {str(s.instance.path): s.instance for s in summaries}
         now = datetime.now(UTC)
         for summary in sorted(summaries, key=_recent_first):
             table.add_row(*_cells(summary, now), key=str(summary.instance.path))
@@ -104,8 +108,9 @@ class InstancesScreen(Screen[None]):
             table.move_cursor(row=table.get_row_index(selected))
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
-        name = event.data_table.get_row(event.row_key)[0]
-        self.notify(f"{name}: the instance view comes next")
+        instance = self._instances.get(str(event.row_key.value))
+        if instance is not None:
+            self.app.push_screen(InstanceScreen(instance, self.interval))
 
 
 def _recent_first(summary: InstanceSummary) -> tuple[bool, float, str]:

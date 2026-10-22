@@ -20,6 +20,22 @@ failed and open, the tokens and cost providers reported, and when each database 
 last written, most recent first. `r` searches the paths again right away (they are
 also searched every 10 seconds), `q` quits. Instances it can't read show why.
 
+Enter opens an instance:
+
+- **Header**: the database (path, size, schema, row counts) and its runs' summary.
+- **Tree**: sessions, then their runs, newest first; the newest session starts
+  expanded. A run shows its status, steps, model, tokens and cost; an open run, how
+  long since its last step, marked `⚠` after 5 minutes without one (a fact, not a
+  verdict: it may be thinking). Expanding a run lists its steps, grouped: the request
+  when it changed (see [request deltas](sessions.md#request-deltas)), what the agent
+  thought, its tool calls and results, what it said, and the step's tokens.
+- **Detail pane**: the full text of the highlighted line; for a run, its meta and
+  traceback. `w` on a step shows its whole request instead: model, tools, and every
+  message in the window.
+
+Everything stays live: new sessions and runs appear, statuses change in place, and
+an expanded open run grows as its steps are written. `esc` goes back.
+
 ## Reading one session
 
 ```bash

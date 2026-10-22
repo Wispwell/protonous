@@ -90,14 +90,11 @@ class Engine:
         counts = {status: 0 for status in ("done", "failed", "open")}
         for status in state.statuses.values():
             counts[status] += 1
-        (db_mtime, _), (wal_mtime, wal_size) = stats
-        # a reader opening an idle database creates an empty WAL file: not a write
-        last_write = max(db_mtime, wal_mtime if wal_size else 0) / 1e9
         return InstanceSummary(
             instance=instance,
             **counts,
             usage=state.usage,
-            last_write=datetime.fromtimestamp(last_write, UTC),
+            last_write=_last_write(stats),
             error=state.error,
         )
 
@@ -116,6 +113,19 @@ class Engine:
         state.cursor = changes.cursor
         state.files = stats
         state.error = None
+
+
+def last_write(path: Path) -> datetime | None:
+    """When the database was last written: the newer of the file and its WAL file.
+    None if it doesn't exist."""
+    stats = _files(path)
+    return None if stats is None else _last_write(stats)
+
+
+def _last_write(stats: tuple[tuple[int, int], ...]) -> datetime:
+    (db_mtime, _), (wal_mtime, wal_size) = stats
+    # a reader opening an idle database creates an empty WAL file: not a write
+    return datetime.fromtimestamp(max(db_mtime, wal_mtime if wal_size else 0) / 1e9, UTC)
 
 
 def _files(path: Path) -> tuple[tuple[int, int], ...] | None:

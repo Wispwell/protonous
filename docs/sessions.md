@@ -88,7 +88,7 @@ To watch a database without loading it whole, read what changed since a cursor:
 ```python
 changes = read_changes(db="protonous.db")              # everything, the first time
 changes.runs       # RunInfo for new runs, and the current state of runs that were open
-changes.steps      # StepUsage(id, run, usage) for each step written since
+changes.steps      # StepSummary(id, run, model, usage, at) per step written since
 later = read_changes(changes.cursor, db="protonous.db")   # only what's new since
 ```
 

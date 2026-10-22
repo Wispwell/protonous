@@ -29,7 +29,6 @@ from typing import TYPE_CHECKING
 
 from protonous import (
     ConfigurationError,
-    Message,
     ProtonousError,
     RequestDelta,
     SessionTrace,
@@ -40,7 +39,7 @@ from protonous import (
 )
 from protonous.store import DEFAULT_PATH
 
-from .text import ago
+from .text import ago, message_text, request_text, step_events
 
 if TYPE_CHECKING:
     from .engine import InstanceSummary
@@ -82,42 +81,19 @@ def render_run(trace: Trace, *, full: bool = False) -> list[str]:
 def render_request(index: int, delta: RequestDelta, *, full: bool = False) -> list[str]:
     """What changed in the request, or nothing if nothing did. With `full`, the added
     (`+`) and removed (`-`) messages follow, one line each. Not cut."""
-    if delta.empty:
+    text = request_text(delta)
+    if text is None:
         return []
-    parts = []
-    if delta.added or delta.removed:
-        parts.append(f"+{len(delta.added)} -{len(delta.removed)} message(s)")
-    if delta.config is not None:
-        parts.append(f"model {delta.config.model}")
-    if delta.tools is not None:
-        parts.append(f"tools: {', '.join(t.name for t in delta.tools) or '(none)'}")
-    lines = [f"[{index}] request: {' · '.join(parts)}"]
+    lines = [f"[{index}] request: {text}"]
     if full:
-        lines.extend(f"[{index}]   + {_message_text(m)}" for m in delta.added)
-        lines.extend(f"[{index}]   - {_message_text(m)}" for m in delta.removed)
+        lines.extend(f"[{index}]   + {message_text(m)}" for m in delta.added)
+        lines.extend(f"[{index}]   - {message_text(m)}" for m in delta.removed)
     return lines
-
-
-def _message_text(message: Message) -> str:
-    if message.tool_calls:
-        calls = ", ".join(f"{c.function_name}({c.function_arguments})" for c in message.tool_calls)
-        return f"{message.role.value}: {calls}"
-    return f"{message.role.value}: {message.content or ''}"
 
 
 def render_step(index: int, step: Step) -> list[str]:
-    """One step's events: what the agent thinks, each tool call with its result
-    (`→`, or `✗` for an error result), and what it says. Not cut."""
-    reply = step.assistant
-    lines = []
-    if reply.reasoning and reply.reasoning.strip():
-        lines.append(f"[{index}] thinks: {reply.reasoning.strip()}")
-    for call, result in zip(reply.tool_calls, step.tool_results, strict=False):
-        mark = "✗" if result.extras.get("error") else "→"
-        lines.append(f"[{index}] {call.function_name}({call.function_arguments}) {mark} {result.content}")
-    if reply.content and reply.content.strip():
-        lines.append(f"[{index}] says: {reply.content.strip()}")
-    return lines
+    """One step's events (see text.step_events), each prefixed with the step. Not cut."""
+    return [f"[{index}] {event}" for event in step_events(step)]
 
 
 def _usage_text(usage: Usage) -> str:

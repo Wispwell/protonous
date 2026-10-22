@@ -1,11 +1,14 @@
 import os
 import time
+from datetime import UTC, datetime, timedelta
 
-from textual.widgets import DataTable, Static
+from fakes import REQUEST
+from textual.widgets import DataTable, Static, Tree
 
-from protonous import ProviderError, Session
+from protonous import Message, ProviderError, Role, Session, Step, ToolCall, Usage
 from protonous.monitor.app import MonitorApp
 from protonous.monitor.engine import Engine
+from protonous.monitor.instance import InstanceScreen, InstanceView, LineNode, RunNode
 
 
 def _instance(path, *, done=0, failed=0, written=None):
@@ -82,3 +85,133 @@ async def test_q_quits(tmp_path):
         await _polled(app, pilot)
         await pilot.press("q")
     assert app.return_code == 0
+
+
+# -- the instance screen ---------------------------------------------------------------
+
+
+def _step(text="ok", *, tokens=100, at=None, call=None):
+    reply = Message(
+        role=Role.ASSISTANT, content=None if call else text,
+        usage=Usage(total_tokens=tokens, cost=tokens / 1e6),
+        tool_calls=(ToolCall(id="c1", function_name=call, function_arguments="{}"),) if call else (),
+        **({"timestamp": at} if at else {}),
+    )
+    results = (Message(role=Role.TOOL, content="42", tool_call_id="c1"),) if call else ()
+    return Step(request=REQUEST, assistant=reply, tool_results=results)
+
+
+def test_the_instance_view_follows_sessions_runs_and_steps(tmp_path):
+    db = tmp_path / "a" / "protonous.db"
+    db.parent.mkdir()
+    session = Session.create("s1", db=db)
+    tracer = session.tracer()
+    tracer.step(_step(tokens=10))
+    view = InstanceView(db)
+    new_sessions, changed = view.refresh()
+    assert new_sessions == ["s1"] and changed == {tracer.id}
+    assert view.runs[tracer.id].steps == 1 and view.counts["steps"] == 1
+
+    tracer.step(_step(tokens=5))
+    tracer.end("done")
+    other = Session.create("s2", db=db)
+    second = other.tracer()
+    new_sessions, changed = view.refresh()
+    assert new_sessions == ["s2"] and changed == {tracer.id, second.id}
+    state = view.runs[tracer.id]
+    assert state.info.status == "done" and state.steps == 2 and state.usage.total_tokens == 15
+    assert view.refresh() == ([], set())  # nothing new
+    counts, usage = view.totals()
+    assert counts == {"done": 1, "failed": 0, "open": 1} and usage.total_tokens == 15
+    session.close()
+    other.close()
+
+
+def test_an_open_run_is_quiet_after_five_minutes_without_a_step(tmp_path):
+    db = tmp_path / "a" / "protonous.db"
+    db.parent.mkdir()
+    old = datetime.now(UTC) - timedelta(minutes=6)
+    with Session.create("s", db=db) as session:
+        session.tracer().step(_step(at=old))
+        session.tracer().step(_step())
+        done = session.tracer()
+        done.step(_step(at=old))
+        done.end("done")
+    view = InstanceView(db)
+    view.refresh()
+    now = datetime.now(UTC)
+    assert [view.runs[i].quiet(now) for i in sorted(view.runs)] == [True, False, False]
+
+
+async def _open_instance(app, pilot):
+    await _polled(app, pilot)
+    await pilot.press("enter")
+    await _polled(app, pilot)
+    assert isinstance(app.screen, InstanceScreen)
+    return app.screen
+
+
+def _labels(node):
+    return [str(child.label) for child in node.children]
+
+
+async def test_the_instance_screen_shows_sessions_and_runs_newest_first(tmp_path):
+    db = tmp_path / "a" / "protonous.db"
+    db.parent.mkdir()
+    with Session.create("first", db=db) as session:
+        session.tracer().end("done")
+    with Session.create("second", {"condition": "b"}, db=db) as session:
+        session.tracer().end("done")
+        session.tracer().error(ProviderError("HTTP 429: slow down"))
+    app = MonitorApp(Engine([tmp_path]), interval=60)
+    async with app.run_test() as pilot:
+        screen = await _open_instance(app, pilot)
+        root = screen.query_one(Tree).root
+        assert [label.split(" · ")[0] for label in _labels(root)] == ["session second", "session first"]
+        assert root.children[0].is_expanded and not root.children[1].is_expanded
+        runs = _labels(root.children[0])
+        assert runs[0].startswith("run 3 · failed · 0 step(s)") and "HTTP 429" in runs[0]
+        assert runs[1].startswith("run 2 · done")
+        header = str(screen.query_one("#header", Static).render())
+        assert "3 runs" in header and "2 done · 1 failed · 0 open" in header
+        await pilot.press("escape")
+        assert not isinstance(app.screen, InstanceScreen)
+
+
+async def test_an_expanded_run_shows_its_steps_and_keeps_growing(tmp_path):
+    db = tmp_path / "a" / "protonous.db"
+    db.parent.mkdir()
+    session = Session.create("s", db=db)
+    tracer = session.tracer()
+    tracer.step(_step(call="add", tokens=783))
+    app = MonitorApp(Engine([tmp_path]), interval=60)
+    async with app.run_test() as pilot:
+        screen = await _open_instance(app, pilot)
+        node = screen._run_nodes[tracer.id]
+        node.expand()
+        await _polled(app, pilot)
+        first = ["step 0   request: model x · tools: (none) · 783 tok", "         add({}) → 42"]
+        assert _labels(node) == first
+
+        tracer.step(_step("all done", tokens=90))
+        tracer.end("done")
+        later = session.tracer()  # a new run: goes on top
+        screen.poll()
+        await _polled(app, pilot)
+        # these hand-built steps all send an empty request, so step 1 dropped the two
+        # messages step 0 left the model having seen
+        assert _labels(node) == [
+            *first, "step 1   request: +0 -2 message(s) · 90 tok", "         says: all done"
+        ]
+        assert str(node.label).startswith(f"run {tracer.id} · done · 2 step(s)")
+        assert str(node.parent.children[0].label).startswith(f"run {later.id} · open")
+
+        tree = screen.query_one(Tree)
+        tree.move_cursor(node.children[3])
+        await pilot.pause()
+        assert str(screen.query_one("#detail-text", Static).render()) == "says: all done"
+        await pilot.press("w")
+        detail = str(screen.query_one("#detail-text", Static).render())
+        assert detail.startswith("model x · tools: (none)")
+        assert isinstance(node.children[3].data, LineNode) and isinstance(node.data, RunNode)
+    session.close()
