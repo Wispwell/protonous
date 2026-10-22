@@ -38,14 +38,15 @@ expands as a home directory.
 ```
 src/protonous/
   __init__.py     the public API: everything an agent is built from, one import away
-  context.py      Message, ToolCall, ReasoningDetail, Usage, MessageChunk, ToolSpec, Step,
+  context.py      Message, ToolCall, ReasoningDetail, Usage, MessageChunk, ToolSpec,
                   check_pairing
   layers.py       Layer, StaticLayer, SingleMessageLayer, SlidingWindowLayer, ContextWindow
   normalizers.py  the only code that speaks the OpenAI/OpenRouter wire format
   client.py       OpenrouterClient, OpenrouterConfig
   tools.py        Toolbox, tool (decorator), Tool, run_tools, by_name, execute
-  model.py        Model (call, step, stream), ReplyStream
-  trace.py        Session, Tracer, load_session, load_trace
+  model.py        Model (call, step, stream), ReplyStream, Request, Step
+  trace.py        Session, Tracer, load_session: what a trace means, no SQL
+  store.py        the SQLite trace database: schema, connection rules, rows; no protonous types
   errors.py       ProtonousError and subclasses
   cli.py          the `protonous` command
   settings.py     connection secrets from .env

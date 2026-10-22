@@ -1,55 +1,36 @@
 """The `protonous` command.
 
-    protonous replay <session_id> [--root DIR] [--full] [--follow [--interval S]]
+    protonous replay <session_id> [--db PATH] [--full]
 
 `replay` prints a session as one line per run and one line per event (what the
-agent thinks, each tool call with its result, its final answer), so a session can
-be followed without reading the raw JSONL. Text is cut to one line unless --full.
-
-With --follow it keeps watching: every event so far, then each new one as runs
-write it (runs that start later included), one per line and prefixed with its run,
-until Ctrl-C. Events arrive per completed step.
+agent thinks, each tool call with its result, its final answer). Text is cut to one
+line unless --full, which also prints the traceback of a failed run. The database
+is opened read-only.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import sys
-import time
-from collections.abc import Callable
-from pathlib import Path
 
 from .context import Usage
 from .errors import ProtonousError
 from .model import Step
-from .trace import (
-    ERRORS_FILE,
-    RunEnded,
-    RunFailed,
-    RunStarted,
-    SessionFollower,
-    SessionTrace,
-    StepRecorded,
-    Trace,
-    load_session,
-)
+from .store import DEFAULT_PATH
+from .trace import SessionTrace, Trace, load_session
 
 WIDTH = 160
 
 
-def render_session(session_id: str, session: SessionTrace, *, full: bool = False) -> list[str]:
+def render_session(session: SessionTrace, *, full: bool = False) -> list[str]:
     created = session.created.strftime("%Y-%m-%d %H:%M:%S %Z")
     runs = f"{len(session.runs)} run(s)"
-    lines = [
-        f"session {session_id} · created {created} · {runs}{_usage_text(session.usage)}",
-        f"initial: {', '.join(session.initial) or '(none)'}",
-    ]
+    lines = [f"session {session.id} · created {created} · {runs}{_usage_text(session.usage)}"]
+    if session.meta:
+        lines.append(_cut(f"meta: {json.dumps(session.meta, ensure_ascii=False)}", full))
     for trace in session.runs.values():
         lines.append("")
         lines.extend(render_run(trace, full=full))
-    if session.errors:
-        lines.append("")
-        lines.append(f"{len(session.errors)} error(s); tracebacks in {ERRORS_FILE}")
     return lines
 
 
@@ -58,14 +39,16 @@ def render_run(trace: Trace, *, full: bool = False) -> list[str]:
         return _cut(text, full)
 
     if trace.error is not None:
-        status = f"ERROR {trace.error.error}: {trace.error.message}"
+        status = f"ERROR {trace.error.type}: {trace.error.message}"
     else:
         status = trace.stop_reason or "unfinished"
-    lines = [cut(f"{trace.name} · {status} · {len(trace.steps)} step(s){_usage_text(trace.usage)}")]
+    lines = [cut(f"run {trace.id} · {status} · {len(trace.steps)} step(s){_usage_text(trace.usage)}")]
     if trace.meta:
         lines.append(cut(f"  meta: {json.dumps(trace.meta, ensure_ascii=False)}"))
     for i, step in enumerate(trace.steps):
         lines.extend(cut(f"  {line}") for line in render_step(i, step))
+    if full and trace.error is not None:
+        lines.extend(f"  {line}" for line in trace.error.traceback.rstrip().splitlines())
     return lines
 
 
@@ -82,45 +65,6 @@ def render_step(index: int, step: Step) -> list[str]:
     if reply.content and reply.content.strip():
         lines.append(f"[{index}] says: {reply.content.strip()}")
     return lines
-
-
-def follow(
-    path: Path,
-    *,
-    full: bool = False,
-    interval: float = 1.0,
-    polls: int | None = None,
-    out: Callable[[str], None] = print,
-    sleep: Callable[[float], None] = time.sleep,
-) -> None:
-    """Print a session's events as they are written, until interrupted (or after
-    `polls` polls, for tests)."""
-    follower = SessionFollower(path)
-    steps: dict[str, int] = {}
-    usage: dict[str, Usage] = {}
-
-    def done(run: str) -> str:
-        return f"{steps.get(run, 0)} step(s){_usage_text(usage.get(run, Usage()))}"
-
-    count = 0
-    while polls is None or count < polls:
-        for event in follower.poll():
-            match event:
-                case RunStarted(run=run, meta=meta):
-                    meta_text = f" · meta {json.dumps(meta, ensure_ascii=False)}" if meta else ""
-                    out(_cut(f"{run} · started{meta_text}", full))
-                case StepRecorded(run=run, index=index, step=step):
-                    steps[run] = steps.get(run, 0) + 1
-                    usage[run] = usage.get(run, Usage()) + step.usage
-                    for line in render_step(index, step):
-                        out(_cut(f"{run} {line}", full))
-                case RunEnded(run=run, stop_reason=stop_reason):
-                    out(_cut(f"{run} · {stop_reason} · {done(run)}", full))
-                case RunFailed(run=run, error=error):
-                    out(_cut(f"{run} · ERROR {error.error}: {error.message} · {done(run)}", full))
-        count += 1
-        if polls is None or count < polls:
-            sleep(interval)
 
 
 def _usage_text(usage: Usage) -> str:
@@ -149,37 +93,21 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="protonous")
     commands = parser.add_subparsers(dest="command", required=True)
     replay = commands.add_parser("replay", help="print a session, one line per event")
-    replay.add_argument("session_id", help="session directory name under --root")
-    replay.add_argument("--root", default="sessions", help="sessions directory (default: sessions)")
-    replay.add_argument("--full", action="store_true", help="don't cut long text")
+    replay.add_argument("session_id", help="the session's id")
     replay.add_argument(
-        "-f", "--follow", action="store_true", help="keep watching for new events until Ctrl-C"
+        "--db", default=DEFAULT_PATH, help=f"trace database (default: {DEFAULT_PATH})"
     )
     replay.add_argument(
-        "--interval", type=float, default=1.0, help="seconds between checks with --follow"
+        "--full", action="store_true", help="don't cut long text; print tracebacks"
     )
     args = parser.parse_args(argv)
 
-    path = Path(args.root) / args.session_id
-    if args.follow:
-        try:
-            print(f"following {path} (Ctrl-C to stop)")
-            follow(path, full=args.full, interval=args.interval)
-        except ProtonousError as e:
-            print(f"protonous: {e}", file=sys.stderr)
-            return 1
-        except KeyboardInterrupt:
-            pass
-        return 0
     try:
-        session = load_session(path)
-    except FileNotFoundError:
-        print(f"protonous: no session at {path}", file=sys.stderr)
-        return 1
+        session = load_session(args.session_id, db=args.db)
     except ProtonousError as e:
         print(f"protonous: {e}", file=sys.stderr)
         return 1
-    print("\n".join(render_session(args.session_id, session, full=args.full)))
+    print("\n".join(render_session(session, full=args.full)))
     return 0
 
 

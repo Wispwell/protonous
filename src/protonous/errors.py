@@ -43,19 +43,16 @@ class ProviderError(ProtonousError):
 
 
 class SessionExistsError(ProtonousError, FileExistsError):
-    """Session.create on a directory that already exists."""
+    """Session.create with an id the database already has."""
 
 
 class NotASessionError(ProtonousError, FileNotFoundError):
-    """Session.open on a directory without a session.json."""
-
-
-class RunExistsError(ProtonousError, FileExistsError):
-    """A run file with that name already exists."""
+    """No trace database at that path, or no session with that id in it."""
 
 
 class TraceFormatError(ProtonousError, ValueError):
-    """A trace file is malformed (e.g. no run header line)."""
+    """A file that isn't a protonous trace database, one with a newer schema, or a
+    step referring to an object the database doesn't have."""
 
 
 class StreamIncompleteError(ProtonousError):

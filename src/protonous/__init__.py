@@ -24,7 +24,6 @@ from .errors import (
     NotASessionError,
     ProtonousError,
     ProviderError,
-    RunExistsError,
     SessionExistsError,
     StreamIncompleteError,
     ToolDefinitionError,
@@ -36,29 +35,13 @@ from .layers import ContextWindow, Layer, SingleMessageLayer, SlidingWindowLayer
 from .model import Model, ReplyStream, Request, Step
 from .settings import Settings, get_settings
 from .tools import Tool, Toolbox, run_tools, tool
-from .trace import (
-    ErrorRecord,
-    RunEnded,
-    RunError,
-    RunFailed,
-    RunStarted,
-    Session,
-    SessionFollower,
-    SessionTrace,
-    StepRecorded,
-    Trace,
-    TraceEvent,
-    Tracer,
-    load_session,
-    load_trace,
-)
+from .trace import RunError, Session, SessionTrace, Trace, Tracer, load_session
 
 __version__ = "0.1.0"
 
 __all__ = [
     "ConfigurationError",
     "ContextWindow",
-    "ErrorRecord",
     "Layer",
     "LayerError",
     "Message",
@@ -73,21 +56,15 @@ __all__ = [
     "ReplyStream",
     "Request",
     "Role",
-    "RunEnded",
     "RunError",
-    "RunExistsError",
-    "RunFailed",
-    "RunStarted",
     "Session",
     "SessionExistsError",
-    "SessionFollower",
     "SessionTrace",
     "Settings",
     "SingleMessageLayer",
     "SlidingWindowLayer",
     "StaticLayer",
     "Step",
-    "StepRecorded",
     "StreamIncompleteError",
     "Tool",
     "ToolCall",
@@ -97,7 +74,6 @@ __all__ = [
     "ToolSpec",
     "Toolbox",
     "Trace",
-    "TraceEvent",
     "TraceFormatError",
     "Tracer",
     "Usage",
@@ -105,7 +81,6 @@ __all__ = [
     "collect",
     "get_settings",
     "load_session",
-    "load_trace",
     "run_tools",
     "tool",
 ]

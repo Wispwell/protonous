@@ -8,16 +8,15 @@ Everything protonous raises is a `ProtonousError` (`protonous.errors`):
 
 | Error | Raised when | Also a |
 |---|---|---|
-| `ConfigurationError` | an argument makes no sense: bad window size, foreign layer, unsafe run name | `ValueError` |
+| `ConfigurationError` | an argument makes no sense: bad window size, foreign layer | `ValueError` |
 | `LayerError` | a message is added to a layer that refuses it | |
 | `ToolPairingError` | the window holds a tool call without its result, or the reverse | |
 | `ToolDefinitionError` | duplicate tool names; a tool returning a non-`str` | |
 | `ToolError` | raised *by your tools* for a failure the model should see; becomes an `Error: ...` tool result instead of propagating | |
 | `ProviderError` | the provider returned an HTTP error, couldn't be reached, or a stream failed or ended early; has `status_code` | |
-| `SessionExistsError` | `Session.create` on an existing directory | `FileExistsError` |
-| `NotASessionError` | `Session.open` on a directory without `session.json` | `FileNotFoundError` |
-| `RunExistsError` | a run file with that name already exists | `FileExistsError` |
-| `TraceFormatError` | a run file has no header line | `ValueError` |
+| `SessionExistsError` | `Session.create` with an id the database already has | `FileExistsError` |
+| `NotASessionError` | no trace database at that path, or no session with that id | `FileNotFoundError` |
+| `TraceFormatError` | not a protonous trace database, a newer schema, or a step missing an object | `ValueError` |
 | `StreamIncompleteError` | a `ReplyStream`'s reply was asked for, but it was closed early or failed | |
 
 `ProviderError` wraps the SDK's exceptions, so code using protonous never imports
@@ -28,9 +27,9 @@ is deliberately dropped (and not chained), because it contains account identifie
 ## The one handler
 
 `with tracer.recording():` catches anything that escapes the block, including
-`KeyboardInterrupt` and `asyncio.CancelledError`. It records the failure (an `error`
-line in the run file, the traceback in the session's `errors.jsonl`, see
-[sessions](sessions.md#layout)), then re-raises the exception unchanged. Wrap your
+`KeyboardInterrupt` and `asyncio.CancelledError`. It records the failure on the run
+(its type, message and traceback, see [sessions](sessions.md#what-a-trace-holds)),
+then re-raises the exception unchanged. Wrap your
 agent loop in it. Nothing is swallowed, and nothing else in protonous catches
 exceptions.
 

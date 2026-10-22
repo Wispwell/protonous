@@ -5,6 +5,8 @@ __pycache__/
 .env.*
 !.env.example
 *.db
+*.db-wal
+*.db-shm
 *.sqlite3
 .ruff_cache/
 .pytest_cache/
@@ -15,4 +17,3 @@ build/
 *.egg-info/
 .DS_Store
 temp/
-sessions/

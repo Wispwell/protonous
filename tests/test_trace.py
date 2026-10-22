@@ -1,25 +1,19 @@
 import asyncio
-import json
+import sqlite3
 
 import pytest
 from fakes import REQUEST, FailingClient, ScriptedClient, agent, model_for
 from pydantic import BaseModel
 
 from protonous.client import OpenrouterConfig
-from protonous.context import Message, ReasoningDetail, Role, ToolCall
-from protonous.errors import (
-    ConfigurationError,
-    NotASessionError,
-    ProviderError,
-    RunExistsError,
-    SessionExistsError,
-)
+from protonous.context import Message, ReasoningDetail, Role, ToolCall, Usage
+from protonous.errors import NotASessionError, ProviderError, SessionExistsError
 from protonous.layers import ContextWindow, SlidingWindowLayer, StaticLayer
 from protonous.model import Step
 from protonous.tools import Tool
-from protonous.trace import Session, Tracer, load_session, load_trace
+from protonous.trace import Session, load_session
 
-CONFIG = OpenrouterConfig(model="x")
+SYSTEM = Message(role=Role.SYSTEM, content="sys")
 
 
 class AddArgs(BaseModel):
@@ -35,10 +29,9 @@ ADD = Tool(name="add", description="Add two ints.", args=AddArgs, fn=_add)
 
 
 def _setup():
-    system = Message(role=Role.SYSTEM, content="sys")
     history = SlidingWindowLayer()
     history.add(Message(role=Role.USER, content="go"))
-    window = ContextWindow(layers=[StaticLayer([system]), history])
+    window = ContextWindow(layers=[StaticLayer([SYSTEM]), history])
     return window, history
 
 
@@ -59,62 +52,125 @@ def _done(text="5"):
     return Message(role=Role.ASSISTANT, content=text)
 
 
+def _count(db, sql):
+    with sqlite3.connect(db) as conn:
+        return conn.execute(sql).fetchone()[0]
+
+
 async def test_session_run_round_trip(tmp_path):
+    db = tmp_path / "t.db"
     window, history = _setup()
-    session = Session.create(
-        tmp_path / "s", {"config": CONFIG, "window": window.view(), "tools": [ADD.spec]}
-    )
-    tracer = session.tracer(meta={"condition": "a", "seed": 3})
-    steps, _ = await agent(
-        model_for(ScriptedClient(_call_reply(), _done())), window, history, [ADD], tracer=tracer
-    )
+    with Session.create("s", {"experiment": "e1"}, db=db) as session:
+        tracer = session.tracer(meta={"condition": "a", "seed": 3})
+        steps, _ = await agent(
+            model_for(ScriptedClient(_call_reply(), _done())), window, history, [ADD],
+            tracer=tracer,
+        )
 
-    lines = [json.loads(line) for line in (tmp_path / "s" / "run-0001.jsonl").read_text().splitlines()]
-    assert [line["type"] for line in lines] == ["run", "step", "step", "end"]
-    assert lines[-1] == {"type": "end", "stop_reason": "done", "steps": 2}
-
-    loaded = load_session(tmp_path / "s")
-    assert loaded.initial["config"]["model"] == "x"
-    assert loaded.initial["window"][0]["content"] == "sys"
-    trace = loaded.runs["run-0001"]
+    loaded = load_session("s", db=db)
+    assert loaded.id == "s" and loaded.meta == {"experiment": "e1"}
+    trace = loaded.runs[tracer.id]
     assert trace.meta == {"condition": "a", "seed": 3}
-    assert trace.steps == steps  # lossless: reasoning, tool calls, error extras
+    assert trace.steps == steps  # lossless: requests, reasoning, tool calls, error extras
     assert trace.steps[0].tool_results[1].extras == {"error": True}
-    assert trace.stop_reason == "done"
+    assert trace.steps[1].request.tools == (ADD.spec,)
+    assert trace.stop_reason == "done" and trace.error is None
+    assert trace.started <= trace.ended
 
 
-def test_create_refuses_existing_directory(tmp_path):
-    Session.create(tmp_path / "s", {})
-    with pytest.raises(FileExistsError):
-        Session.create(tmp_path / "s", {})
+async def test_each_object_is_stored_once_per_session(tmp_path):
+    db = tmp_path / "t.db"
+    with Session.create("s", db=db) as session:
+        for _ in range(2):
+            window, history = _setup()
+            await agent(
+                model_for(ScriptedClient(_call_reply(), _done())), window, history, [ADD],
+                tracer=session.tracer(),
+            )
+    # 2 runs x 2 steps, every request starting with the same system message
+    assert _count(db, "SELECT count(*) FROM steps") == 4
+    system = "SELECT count(*) FROM objects WHERE kind = 'message' AND data->>'content' = 'sys'"
+    assert _count(db, system) == 1
+    assert _count(db, "SELECT count(*) FROM objects WHERE kind = 'config'") == 1
+    assert _count(db, "SELECT count(*) FROM objects WHERE kind = 'tool'") == 1
+
+    trace = next(iter(load_session("s", db=db).runs.values()))
+    first, second = trace.steps
+    assert second.request.messages[0] is first.request.messages[0]  # parsed once, shared
 
 
-def test_open_requires_a_session(tmp_path):
-    (tmp_path / "empty").mkdir()
-    with pytest.raises(FileNotFoundError):
-        Session.open(tmp_path / "empty")
+async def test_an_edited_copy_is_a_different_message(tmp_path):
+    db = tmp_path / "t.db"
+    original = Message(role=Role.USER, content="secret")
+    edited = original.model_copy(update={"content": "[redacted]"})  # same fields otherwise
+    model = model_for(ScriptedClient(_done("a"), _done("b")))
+    with Session.create("s", db=db) as session:
+        tracer = session.tracer()
+        for message in (original, edited):
+            window = ContextWindow(layers=[StaticLayer([message])])
+            tracer.step(await model.step(window))
+    trace = load_session("s", db=db).runs[tracer.id]
+    assert [s.request.messages[0].content for s in trace.steps] == ["secret", "[redacted]"]
 
 
-def test_open_continues_numbering(tmp_path):
-    Session.create(tmp_path / "s", {}).tracer()
-    session = Session.open(tmp_path / "s")
-    assert session.tracer().name == "run-0002"
-    assert session.tracer().name == "run-0003"
+async def test_a_config_change_mid_run_is_recorded(tmp_path):
+    db = tmp_path / "t.db"
+    window, _ = _setup()
+    model = model_for(ScriptedClient(_done("a"), _done("b")))
+    with Session.create("s", db=db) as session:
+        tracer = session.tracer()
+        tracer.step(await model.step(window))
+        model.config = OpenrouterConfig(model="other")
+        tracer.step(await model.step(window))
+    trace = load_session("s", db=db).runs[tracer.id]
+    assert [s.request.config.model for s in trace.steps] == ["x", "other"]
 
 
-def test_named_runs_and_name_validation(tmp_path):
-    session = Session.create(tmp_path / "s", {})
-    assert session.tracer("trial-a_model.s3").name == "trial-a_model.s3"
-    with pytest.raises(FileExistsError):
-        session.tracer("trial-a_model.s3")
-    with pytest.raises(ValueError):
-        session.tracer("../escape")
-    # named runs don't disturb automatic numbering
-    assert session.tracer().name == "run-0001"
+async def test_sessions_in_one_database_keep_their_own_objects(tmp_path):
+    db = tmp_path / "t.db"
+    for session_id in ("a", "b"):
+        window, history = _setup()  # the same SYSTEM message object in both
+        with Session.create(session_id, db=db) as session:
+            await agent(
+                model_for(ScriptedClient(_done())), window, history, tracer=session.tracer()
+            )
+    system = "SELECT count(*) FROM objects WHERE data->>'content' = 'sys'"
+    assert _count(db, system) == 2
+    for session_id in ("a", "b"):
+        [trace] = load_session(session_id, db=db).runs.values()
+        assert trace.steps[0].request.messages[0] == SYSTEM
 
 
-async def test_parallel_runs_get_distinct_files(tmp_path):
-    session = Session.create(tmp_path / "s", {})
+def test_create_refuses_a_taken_id(tmp_path):
+    Session.create("s", db=tmp_path / "t.db").close()
+    with pytest.raises(SessionExistsError):
+        Session.create("s", db=tmp_path / "t.db")
+
+
+def test_open_needs_the_database_and_the_session(tmp_path):
+    with pytest.raises(NotASessionError):
+        Session.open("s", db=tmp_path / "missing.db")
+    assert not (tmp_path / "missing.db").exists()  # opening never creates a database
+    Session.create("s", db=tmp_path / "t.db").close()
+    with pytest.raises(NotASessionError):
+        Session.open("other", db=tmp_path / "t.db")
+    with pytest.raises(NotASessionError):
+        load_session("other", db=tmp_path / "t.db")
+
+
+def test_runs_added_later_get_later_ids(tmp_path):
+    db = tmp_path / "t.db"
+    with Session.create("s", db=db) as session:
+        first = session.tracer().id
+    with Session.open("s", db=db) as session:
+        later = [session.tracer().id, session.tracer().id]
+    assert first < later[0] < later[1]
+    assert list(load_session("s", db=db).runs) == [first, *later]
+
+
+async def test_parallel_runs_get_distinct_ids(tmp_path):
+    db = tmp_path / "t.db"
+    session = Session.create("s", db=db)
 
     async def _one(i):
         window, history = _setup()
@@ -124,47 +180,36 @@ async def test_parallel_runs_get_distinct_files(tmp_path):
         )
 
     await asyncio.gather(*(_one(i) for i in range(5)))
-    loaded = load_session(tmp_path / "s")
-    assert sorted(loaded.runs) == [f"run-{n:04d}" for n in range(1, 6)]
-    assert sorted(t.meta["i"] for t in loaded.runs.values()) == list(range(5))
+    session.close()
+    runs = load_session("s", db=db).runs
+    assert len(runs) == 5
+    assert sorted(t.meta["i"] for t in runs.values()) == list(range(5))
 
 
 async def test_max_steps_is_recorded(tmp_path):
+    db = tmp_path / "t.db"
     window, history = _setup()
-    tracer = Session.create(tmp_path / "s", {}).tracer()
-    await agent(
-        model_for(ScriptedClient(_call_reply())), window, history, [ADD], max_steps=1,
-        tracer=tracer,
-    )
-    assert load_trace(tracer.path).stop_reason == "max_steps"
+    with Session.create("s", db=db) as session:
+        tracer = session.tracer()
+        await agent(
+            model_for(ScriptedClient(_call_reply())), window, history, [ADD], max_steps=1,
+            tracer=tracer,
+        )
+    assert load_session("s", db=db).runs[tracer.id].stop_reason == "max_steps"
 
 
 async def test_recorded_steps_survive_a_later_failure(tmp_path):
+    db = tmp_path / "t.db"
     window, _ = _setup()
-    tracer = Session.create(tmp_path / "s", {}).tracer()
     model = model_for(ScriptedClient(_done()))
-    with pytest.raises(RuntimeError), tracer.recording():
-        tracer.step(await model.step(window))
-        raise RuntimeError("the caller's own code failed")
-    trace = load_trace(tracer.path)
+    with Session.create("s", db=db) as session:
+        tracer = session.tracer()
+        with pytest.raises(RuntimeError), tracer.recording():
+            tracer.step(await model.step(window))
+            raise RuntimeError("the caller's own code failed")
+    trace = load_session("s", db=db).runs[tracer.id]
     assert len(trace.steps) == 1 and trace.stop_reason is None
     assert trace.error is not None and trace.error.message == "the caller's own code failed"
-
-
-def test_standalone_tracer_without_session(tmp_path):
-    tracer = Tracer(tmp_path / "solo.jsonl", {"note": "manual"})
-    step = Step(request=REQUEST, assistant=_done("hi"))
-    tracer.step(step)
-    tracer.end("done")
-    trace = load_trace(tmp_path / "solo.jsonl")
-    assert trace.name == "solo" and trace.meta == {"note": "manual"} and trace.steps == [step]
-
-
-def test_load_trace_requires_run_header(tmp_path):
-    path = tmp_path / "bad.jsonl"
-    path.write_text(json.dumps({"type": "end", "stop_reason": "done", "steps": 0}) + "\n")
-    with pytest.raises(ValueError):
-        load_trace(path)
 
 
 @pytest.mark.parametrize(
@@ -176,85 +221,53 @@ def test_load_trace_requires_run_header(tmp_path):
     ],
 )
 async def test_run_failure_is_recorded_and_reraised(tmp_path, exc, name):
+    db = tmp_path / "t.db"
     window, history = _setup()
-    session = Session.create(tmp_path / "s", {})
-    tracer = session.tracer(meta={"m": 1})
-    with pytest.raises(type(exc)) as info:
-        await agent(model_for(FailingClient(exc)), window, history, tracer=tracer)
+    with Session.create("s", db=db) as session:
+        tracer = session.tracer(meta={"m": 1})
+        with pytest.raises(type(exc)) as info:
+            await agent(model_for(FailingClient(exc)), window, history, tracer=tracer)
     assert info.value is exc  # re-raised unchanged
 
-    loaded = load_session(tmp_path / "s")
-    trace = loaded.runs["run-0001"]
-    assert trace.error is not None and trace.error.error == name
-    assert trace.stop_reason is None
-    assert list(loaded.runs) == ["run-0001"]  # errors.jsonl is not mistaken for a run
-    [record] = loaded.errors
-    assert record.run == "run-0001" and record.error == name
-    assert "Traceback" in record.traceback
-
-
-async def test_errors_from_several_runs_collect_in_one_file(tmp_path):
-    session = Session.create(tmp_path / "s", {})
-    for _ in range(2):
-        window, history = _setup()
-        with pytest.raises(ProviderError):
-            await agent(
-                model_for(FailingClient(ProviderError("down"))), window, history,
-                tracer=session.tracer(),
-            )
-    assert [e.run for e in load_session(tmp_path / "s").errors] == ["run-0001", "run-0002"]
-
-
-def test_errors_is_a_reserved_run_name(tmp_path):
-    session = Session.create(tmp_path / "s", {})
-    with pytest.raises(ConfigurationError):
-        session.tracer("errors")
-
-
-def test_session_errors_are_typed(tmp_path):
-    Session.create(tmp_path / "s", {})
-    with pytest.raises(SessionExistsError):
-        Session.create(tmp_path / "s", {})
-    (tmp_path / "plain").mkdir()
-    with pytest.raises(NotASessionError):
-        Session.open(tmp_path / "plain")
-    session = Session.open(tmp_path / "s")
-    session.tracer("x")
-    with pytest.raises(RunExistsError):
-        session.tracer("x")
+    trace = load_session("s", db=db).runs[tracer.id]
+    assert trace.error is not None and trace.error.type == name
+    assert "Traceback" in trace.error.traceback
+    assert trace.stop_reason is None and trace.ended is not None
 
 
 async def test_usage_is_traced_per_step_and_summed(tmp_path):
-    from protonous.context import Usage
-
+    db = tmp_path / "t.db"
     first = Usage(prompt_tokens=100, completion_tokens=20, total_tokens=120, cost=0.001)
     second = Usage(prompt_tokens=180, completion_tokens=10, total_tokens=190, cost=0.002)
     call = _call_reply().model_copy(update={"usage": first})
     done = _done().model_copy(update={"usage": second})
 
     window, history = _setup()
-    session = Session.create(tmp_path / "s", {})
-    steps, _ = await agent(
-        model_for(ScriptedClient(call, done)), window, history, [ADD], tracer=session.tracer()
-    )
+    with Session.create("s", db=db) as session:
+        tracer = session.tracer()
+        steps, _ = await agent(
+            model_for(ScriptedClient(call, done)), window, history, [ADD], tracer=tracer
+        )
     assert [s.usage for s in steps] == [first, second]
 
-    loaded = load_session(tmp_path / "s")
-    trace = loaded.runs["run-0001"]
-    assert [s.usage for s in trace.steps] == [first, second]  # survives the JSONL round-trip
+    loaded = load_session("s", db=db)
+    trace = loaded.runs[tracer.id]
+    assert [s.usage for s in trace.steps] == [first, second]
     assert trace.usage.total_tokens == 310 and trace.usage.cost == pytest.approx(0.003)
     assert loaded.usage == trace.usage
 
 
 def test_unmodelled_reasoning_fields_survive_a_trace(tmp_path):
+    db = tmp_path / "t.db"
     reply = Message(
         role=Role.ASSISTANT, content="ok",
         reasoning_details=(ReasoningDetail(type="reasoning.text", text="hm", provider_hint=7),),
     )
-    tracer = Tracer(tmp_path / "r.jsonl")
-    tracer.step(Step(request=REQUEST, assistant=reply))
-    loaded = load_trace(tmp_path / "r.jsonl").steps[0].assistant.reasoning_details[0]
-    assert loaded.model_extra == {"provider_hint": 7}
+    with Session.create("s", db=db) as session:
+        tracer = session.tracer()
+        tracer.step(Step(request=REQUEST, assistant=reply))
+    step = load_session("s", db=db).runs[tracer.id].steps[0]
+    assert step.assistant.reasoning_details[0].model_extra == {"provider_hint": 7}
 
 
 async def test_a_bug_in_a_tool_fails_the_run_and_is_recorded(tmp_path):
@@ -267,10 +280,11 @@ async def test_a_bug_in_a_tool_fails_the_run_and_is_recorded(tmp_path):
         """Add."""
         raise ZeroDivisionError("oops")  # a bug, not a ToolError
 
+    db = tmp_path / "t.db"
     window, history = _setup()
-    tracer = Session.create(tmp_path / "s", {}).tracer()
-    client = ScriptedClient(_call_reply())
-    with pytest.raises(ZeroDivisionError):
-        await agent(model_for(client), window, history, box, tracer=tracer)
-    trace = load_trace(tracer.path)
-    assert trace.error.error == "ZeroDivisionError" and trace.steps == []
+    with Session.create("s", db=db) as session:
+        tracer = session.tracer()
+        with pytest.raises(ZeroDivisionError):
+            await agent(model_for(ScriptedClient(_call_reply())), window, history, box, tracer=tracer)
+    trace = load_session("s", db=db).runs[tracer.id]
+    assert trace.error.type == "ZeroDivisionError" and trace.steps == []

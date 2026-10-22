@@ -6,9 +6,11 @@ from protonous.errors import ProviderError
 from protonous.model import Step
 from protonous.trace import Session
 
+DB = "t.db"
+
 
 def _session(root):
-    session = Session.create(root / "s1", {"config": {"model": "x"}, "tools": []})
+    session = Session.create("s1", {"experiment": "e1"}, db=root / DB)
     tracer = session.tracer(meta={"task": "add"})
     call = Message(
         role=Role.ASSISTANT,
@@ -28,35 +30,38 @@ def _session(root):
     tracer.step(Step(request=REQUEST, assistant=call, tool_results=results))
     tracer.step(Step(request=REQUEST, assistant=Message(role=Role.ASSISTANT, content="x" * 500)))
     session.tracer().error(ProviderError("HTTP 400: bad model", status_code=400))
-    return session
+    session.close()
 
 
 def test_replay_prints_runs_and_events(tmp_path, capsys):
     _session(tmp_path)
-    assert main(["replay", "s1", "--root", str(tmp_path)]) == 0
+    assert main(["replay", "s1", "--db", str(tmp_path / DB)]) == 0
     out = capsys.readouterr().out
     assert "session s1" in out and "2 run(s)" in out
-    assert "initial: config, tools" in out
-    assert "run-0001 · unfinished · 2 step(s) · 1,234 tokens (1,200 in, 34 out) · $0.0021" in out
+    assert 'meta: {"experiment": "e1"}' in out
+    assert "run 1 · unfinished · 2 step(s) · 1,234 tokens (1,200 in, 34 out) · $0.0021" in out
     assert "session s1 · " in out and "2 run(s) · 1,234 tokens" in out
-    assert "run-0002 · ERROR ProviderError: HTTP 400: bad model · 0 step(s)\n" in out + "\n"
+    assert "run 2 · ERROR ProviderError: HTTP 400: bad model · 0 step(s)\n" in out + "\n"
     assert '  meta: {"task": "add"}' in out
     assert "  [0] thinks: I should add these" in out  # flattened to one line, indent kept
     assert '  [0] add({"a":1,"b":2}) → 3' in out
     assert "  [0] nope({}) ✗ Error: unknown tool" in out
-    assert "run-0002 · ERROR ProviderError: HTTP 400: bad model · 0 step(s)" in out
-    assert "1 error(s); tracebacks in errors.jsonl" in out
+    assert "Traceback" not in out
     says = next(line for line in out.splitlines() if "[1] says:" in line)
     assert len(says) == 160 and says.endswith("…")
 
 
-def test_replay_full_does_not_cut(tmp_path, capsys):
+def test_replay_full_does_not_cut_and_shows_tracebacks(tmp_path, capsys):
     _session(tmp_path)
-    main(["replay", "s1", "--root", str(tmp_path), "--full"])
+    main(["replay", "s1", "--db", str(tmp_path / DB), "--full"])
     out = capsys.readouterr().out
     assert "x" * 500 in out
+    assert "  Traceback" in out or "  protonous.errors.ProviderError" in out
 
 
-def test_replay_missing_session(tmp_path, capsys):
-    assert main(["replay", "nope", "--root", str(tmp_path)]) == 1
-    assert "no session at" in capsys.readouterr().err
+def test_replay_missing_session_or_database(tmp_path, capsys):
+    _session(tmp_path)
+    assert main(["replay", "nope", "--db", str(tmp_path / DB)]) == 1
+    assert "no session 'nope'" in capsys.readouterr().err
+    assert main(["replay", "s1", "--db", str(tmp_path / "missing.db")]) == 1
+    assert "no trace database" in capsys.readouterr().err

@@ -1,89 +1,92 @@
 # Sessions and traces
 
-A session is a directory of runs that share initial data. A run is one pass of your
-agent loop, recorded by a `Tracer`.
+A session groups runs; a run is one pass of your agent loop, recorded by a `Tracer`.
+Everything goes into one SQLite file, `protonous.db` in the working directory by
+default.
 
 ```python
-session = Session.create("sessions/exp-1", {"config": config, "tools": [t.spec for t in tools]})
-tracer = session.tracer(meta={"condition": "a", "seed": 3})
-with tracer.recording():
-    ...                                    # tracer.step(step) for every step
-    tracer.end("done")                     # any stop reason your loop uses
+with Session.create("exp-1", {"condition": "a"}) as session:   # db="protonous.db"
+    tracer = session.tracer(meta={"seed": 3})
+    with tracer.recording():
+        ...                                # tracer.step(step) for every step
+        tracer.end("done")                 # any stop reason your loop uses
 
-session = Session.open("sessions/exp-1")   # later: add more runs
+with Session.open("exp-1") as session:     # later: add more runs
+    ...
 ```
 
-- `Session.create(path, initial)` makes the directory and writes `session.json`.
-  Fails with `SessionExistsError` if the directory exists.
-- `Session.open(path)` opens an existing session. Fails with `NotASessionError` if
-  there is no `session.json`.
-- `session.tracer(name=None, meta=None)` creates a new run file. Without a name it
-  claims the next free `run-NNNN`, atomically, so runs started in parallel never
-  share a file. Names may use letters, digits, `.`, `_`, `-`; `errors` is reserved.
-- `initial` and `meta` can hold anything JSON-serializable, Pydantic models included.
+- `Session.create(session_id, meta=None, *, db=...)` starts a session, creating the
+  database if needed. Fails with `SessionExistsError` if the id is taken.
+- `Session.open(session_id, *, db=...)` opens an existing session. Fails with
+  `NotASessionError` if the database or the session doesn't exist; it never creates
+  a database.
+- `session.tracer(meta=None)` starts a run. Run ids are integers assigned by the
+  database, so runs started in parallel, by this process or others, never collide.
+  For a label, put it in `meta`.
+- `meta` can hold anything JSON-serializable, Pydantic models included.
+- A session holds a database connection: `close()` it, or use `with`.
 
-A `Tracer(path, meta)` can also be used on its own, without a session.
+## What a trace holds
 
-## Layout
+Each step records everything that went into its model call and came out of it: the
+request (the window's messages, the config, the tool specs offered), the reply, and
+the tool results. See `Request` in [model](model.md).
 
-```
-sessions/exp-1/
-  session.json      {"created": ..., "initial": {...}}
-  run-0001.jsonl
-  run-0002.jsonl
-  errors.jsonl      only if something failed
-```
-
-A run file:
-
-```
-{"type": "run", "name": "run-0001", "meta": {...}}
-{"type": "step", "index": 0, "step": {...}}            one line per Step
-{"type": "end", "stop_reason": "done", "steps": 3}     tracer.end("done")
-```
-
-or, if something raised inside `tracer.recording()`, an error line instead:
+The step is stored as its parts. Every message, config and tool spec is an object
+kept once per session under the hash of its content, and the step keeps the hashes.
+A window that grows by two messages per step costs two new messages per step, and a
+system prompt shared by every run is stored once. A message edited with
+`model_copy(update=...)` has different content, so it's a different object.
 
 ```
-{"type": "error", "error": "ProviderError", "message": "HTTP 400: ..."}
+sessions(id, data)          {"created", "meta"}
+runs(id, session, data)     {"meta", "started"} + {"ended", "stop_reason"}
+                                                or {"ended", "error": {"type", "message", "traceback"}}
+steps(id, run, idx, data)   {"request": {"messages": [h, ...], "config": h, "tools": [h, ...]},
+                             "assistant": h, "tool_results": [h, ...]}
+objects(session, hash, kind, data)    kind: message | config | tool
 ```
 
-`errors.jsonl` holds one line per failure across the session's runs, with the full
-traceback: `{"run", "time", "error", "message", "traceback"}`.
+Only keys and ordering are columns; the rest is JSON, which SQLite can query
+directly:
 
-Every line is appended and the file closed immediately, so a crash loses nothing.
-Each step is on disk as soon as `tracer.step` returns. A run file with neither an end nor an
-error line belongs to a process that was killed outright.
+```sql
+SELECT id, data->>'$.error.type' FROM runs WHERE data->>'$.error' IS NOT NULL;
+SELECT tc.value->>'function_name' AS tool, count(*)
+FROM objects, json_each(data, '$.tool_calls') AS tc
+WHERE kind = 'message' GROUP BY tool;
+```
+
+Every write is committed before the call returns, so a crash loses nothing. A run
+with neither a stop reason nor an error is still running, or was killed outright.
 
 ## Loading
 
 ```python
-s = load_session("sessions/exp-1")
-s.initial                      # dict
-s.runs["run-0001"].steps       # list[Step], exactly as recorded
-s.runs["run-0001"].stop_reason # what tracer.end got, or None (didn't finish)
-s.runs["run-0001"].error       # RunError(error, message) | None
-s.runs["run-0001"].usage       # Usage summed over the run's steps
-s.usage                        # Usage summed over the whole session
-s.errors                       # list[ErrorRecord], with tracebacks
+s = load_session("exp-1")              # db="protonous.db", opened read-only
+s.meta                                 # dict
+s.runs                                 # dict[int, Trace], in the order they started
+trace = s.runs[1]
+trace.steps                            # list[Step], exactly as recorded, requests included
+trace.stop_reason                      # what tracer.end got, or None
+trace.error                            # RunError(type, message, traceback) | None
+trace.started, trace.ended             # ended is None while running (or if killed)
+trace.usage                            # Usage summed over the run's steps
+s.usage                                # Usage summed over the whole session
 ```
 
-`load_trace(path)` loads a single run file. For reading a session at a glance, see
-[cli](cli.md).
+A session is loaded from one consistent snapshot, and steps that share a message
+share one `Message` object. For reading a session at a glance, see [cli](cli.md).
 
-## Watching runs live
+## Where the database lives
 
-`SessionFollower` reads a session while its runs are still writing, for a live
-view of your own (a dashboard, a chat UI):
+Several processes on one machine can share a database: SQLite's WAL mode lets them
+read while one writes, and writes are short. Two limits:
 
-```python
-follower = SessionFollower("sessions/exp-1")
-while True:
-    for event in follower.poll():      # only what was written since the last poll
-        ...                            # RunStarted | StepRecorded | RunEnded | RunFailed
-    await asyncio.sleep(1)
-```
-
-Each `poll()` covers every run file, runs started since the last poll included. A
-line still being written is left for the next poll, so a half-written record is
-never parsed. `protonous replay --follow` is built on it.
+- **One kernel.** WAL coordinates through shared memory, so a network filesystem,
+  or a bind mount across a VM boundary (a macOS host and a Docker container), is not
+  safe. Containers on the same Docker VM sharing a volume are.
+- **Keep it out of the agent's reach.** The database is the record of what agents
+  did, and it holds every run's full context. A tool that can read or write files
+  where the database is gives the agent both. Keep the database on the harness side,
+  one per instance; don't share one writable database between agent sandboxes.

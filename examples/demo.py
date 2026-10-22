@@ -2,8 +2,7 @@
 
 The agent gets a small arithmetic task and a notepad. A state layer at the end of
 the window shows it the notepad's current contents, refreshed by the loop after
-every step. The run is traced into a session directory, then loaded back and
-summarized.
+every step. The run is traced into ./protonous.db, then loaded back and summarized.
 
     cp .env.example .env            # add OPENROUTER_API_KEY
     python examples/demo.py <model>   # e.g. a reasoning model with tool support
@@ -84,11 +83,8 @@ async def main(model_id: str) -> None:
 
     config = OpenrouterConfig(model=model_id, max_tokens=2048, reasoning_effort="low")
     model = Model(OpenrouterClient(get_settings()), config)
-    session = Session.create(
-        f"sessions/demo-{datetime.now(UTC):%Y%m%d-%H%M%S}",
-        {"config": config, "window": window.view(), "tools": [t.spec for t in tools]},
-    )
-    tracer = session.tracer(meta={"task": TASK})
+    session = Session.create(f"demo-{datetime.now(UTC):%Y%m%d-%H%M%S}", {"demo": "notepad"})
+    tracer = session.tracer(meta={"task": TASK})  # each step records its own request
 
     # -- the agent loop: ours to write ----------------------------------------------
     stop = "max_steps"
@@ -102,9 +98,10 @@ async def main(model_id: str) -> None:
                 stop = "done"
                 break
         tracer.end(stop)
+    session.close()
 
     # -- read the session back (same view as `protonous replay <session_id>`) --
-    print("\n".join(render_session(session.path.name, load_session(session.path))))
+    print("\n".join(render_session(load_session(session.id))))
     print(f"\nnotepad: {notepad}")
     print(f"stop reason: {stop}")
 

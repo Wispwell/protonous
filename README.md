@@ -19,7 +19,7 @@ model = Model(OpenrouterClient(get_settings()), OpenrouterConfig(model="..."))
 history = SlidingWindowLayer()
 history.add(Message(role=Role.USER, content="Compute (17 + 25) * 3."))
 window = ContextWindow(layers=[StaticLayer([system_prompt]), history])
-tracer = Session.create("sessions/demo", {"model": model.config}).tracer()
+tracer = Session.create("demo").tracer()           # traces go to ./protonous.db
 
 with tracer.recording():
     for _ in range(20):
@@ -36,7 +36,7 @@ protonous replay demo
 ```
 
 ```
-run-0001 · done · 4 step(s)
+run 1 · done · 4 step(s)
   [0] add({"a":17,"b":25}) → 42.0
   [1] multiply({"a":42,"b":3}) → 126.0
   [3] says: (17 + 25) * 3 = 126
@@ -57,15 +57,15 @@ run-0001 · done · 4 step(s)
   and kept in full in every trace.
 - **Usage per turn**: the provider-reported tokens and cost of every step, summed per
   run and session.
-- **Sessions**: one directory per session, one JSONL file per run, failures recorded
-  with their tracebacks.
+- **Traces**: every step's full request and reply in one SQLite file, each message
+  stored once per session; failures recorded with their tracebacks.
 
 ## Docs
 
 - [Context](docs/context.md): messages, layers, the window, reasoning
 - [Tools](docs/tools.md): defining tools, what the model sees when they fail
 - [Model and the agent loop](docs/model.md): `call`, `step`, `stream`, writing the loop, caching
-- [Sessions and traces](docs/sessions.md): files, format, loading
+- [Sessions and traces](docs/sessions.md): the database, what a trace holds, loading
 - [Errors](docs/errors.md): the hierarchy and the one handler
 - [CLI](docs/cli.md): `protonous replay`
 - [Development](docs/development.md): setup, tests, layout, conventions
