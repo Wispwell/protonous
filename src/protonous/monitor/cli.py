@@ -15,11 +15,17 @@ import argparse
 import json
 import sys
 
-from .context import Message, Usage
-from .errors import ProtonousError
-from .model import Step
-from .store import DEFAULT_PATH
-from .trace import RequestDelta, SessionTrace, Trace, load_session
+from protonous import (
+    Message,
+    ProtonousError,
+    RequestDelta,
+    SessionTrace,
+    Step,
+    Trace,
+    Usage,
+    load_session,
+)
+from protonous.store import DEFAULT_PATH
 
 WIDTH = 160
 

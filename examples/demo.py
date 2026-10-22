@@ -17,7 +17,6 @@ from typing import Annotated
 from pydantic import Field
 
 import protonous
-import protonous.cli
 
 SYSTEM = (
     "You are a careful assistant. Use the tools for every calculation, and record "
@@ -87,8 +86,12 @@ async def main(model_id: str) -> None:
         tracer.end(stop)
     session.close()
 
-    # -- read the session back (same view as `protonous replay <session_id>`) --
-    print("\n".join(protonous.cli.render_session(protonous.load_session(session.id))))
+    # -- read the run back ------------------------------------------------------
+    trace = protonous.load_session(session.id).runs[tracer.id]
+    usage = trace.usage
+    print(f"{len(trace.steps)} step(s) · {usage.total_tokens} tokens · ${usage.cost or 0:.4f}")
+    print(f"answer: {trace.steps[-1].assistant.content}")
+    print(f"replay it with: protonous replay {session.id}")
     print(f"\nnotepad: {notepad}")
     print(f"stop reason: {stop}")
 

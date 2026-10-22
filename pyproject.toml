@@ -21,7 +21,7 @@ dev = [
 ]
 
 [project.scripts]
-protonous = "protonous.cli:main"
+protonous = "protonous.monitor.cli:main"
 
 [build-system]
 requires = ["hatchling"]

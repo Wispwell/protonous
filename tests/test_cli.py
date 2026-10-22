@@ -1,9 +1,9 @@
 from fakes import REQUEST
 
-from protonous.cli import main
 from protonous.context import Message, Role, ToolCall, Usage
 from protonous.errors import ProviderError
 from protonous.model import Step
+from protonous.monitor.cli import main
 from protonous.trace import Session
 
 DB = "t.db"

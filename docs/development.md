@@ -48,7 +48,8 @@ src/protonous/
   trace.py        Session, Tracer, load_session: what a trace means, no SQL
   store.py        the SQLite trace database: schema, connection rules, rows; no protonous types
   errors.py       ProtonousError and subclasses
-  cli.py          the `protonous` command
+  monitor/        outside the framework: reads trace databases, never imported by the core
+    cli.py        the `protonous` command
   settings.py     connection secrets from .env
 examples/
   demo.py         everything end to end
