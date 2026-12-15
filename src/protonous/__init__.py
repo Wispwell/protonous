@@ -11,8 +11,7 @@ Everything an agent is built from is at the top level:
 
 Lower-level pieces stay in their modules: `protonous.tools` (by_name, execute),
 `protonous.normalizers` (the provider wire format), `protonous.store` (the trace
-database). The `protonous` command lives in `protonous.monitor`, which the core
-never imports.
+database).
 """
 from .client import OpenrouterClient, OpenrouterConfig, collect
 from .context import (

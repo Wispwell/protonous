@@ -26,5 +26,3 @@ repos:
           - pydantic>=2.7
           - pydantic-settings>=2.3
           - openai>=1.40
-          - platformdirs>=4
-          - textual>=8.2,<9
