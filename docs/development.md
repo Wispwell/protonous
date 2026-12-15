@@ -45,8 +45,6 @@ src/protonous/
   client.py       OpenrouterClient, OpenrouterConfig
   tools.py        Toolbox, tool (decorator), Tool, run_tools, by_name, execute
   model.py        Model (call, step, stream), ReplyStream, Request, Step
-  trace.py        Session, Tracer, load_session: what a trace means, no SQL
-  store.py        the SQLite trace database: schema, connection rules, rows; no protonous types
   errors.py       ProtonousError and subclasses
   settings.py     connection secrets from .env
 examples/
@@ -59,9 +57,8 @@ docs/             this wiki
 - Data types are frozen Pydantic models, not dataclasses.
 - `src/` passes `mypy --strict`.
 - Only `normalizers.py` knows the provider's wire format.
-- Errors are `ProtonousError`s, raised where they happen; `Tracer.recording()` is the
-  only handler.
+- Errors are `ProtonousError`s, raised where they happen; protonous never catches them.
 - The agent loop belongs to the caller: protonous provides the calls and never
   manages the window.
-- Scope: one agent, tools, traces. Personas, memory, containment and
+- Scope: one agent and its tools. Tracing, personas, memory, containment and
   environments belong to the projects that use protonous.

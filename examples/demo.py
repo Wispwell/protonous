@@ -81,7 +81,7 @@ async def main(model_id: str) -> None:
             break
 
     # -- summarize ------------------------------------------------------------------
-    usage = sum((s.assistant.usage for s in steps if s.assistant.usage), protonous.Usage())
+    usage = sum((s.usage for s in steps), protonous.Usage())
     print(f"{len(steps)} step(s) · {usage.total_tokens} tokens · ${usage.cost or 0:.4f}")
     print(f"answer: {steps[-1].assistant.content}")
     print(f"\nnotepad: {notepad}")

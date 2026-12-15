@@ -48,23 +48,19 @@ The common shape: step until the model answers without calling tools.
 history = SlidingWindowLayer()
 history.add(Message(role=Role.USER, content=task))
 window = ContextWindow(layers=[StaticLayer([system_prompt]), history])
-tracer = session.tracer()
 
 stop = "max_steps"
-with tracer.recording():                  # failures are recorded, then re-raised
-    for _ in range(20):
-        step = await model.step(window, tools)
-        tracer.step(step)
-        history.extend(step.messages)
-        if not step.tool_results:
-            stop = "done"
-            break
-    tracer.end(stop)
+for _ in range(20):
+    step = await model.step(window, tools)
+    history.extend(step.messages)
+    if not step.tool_results:
+        stop = "done"
+        break
 ```
 
 Everything a framework would usually hide is a line you can see and change: where
 a step's messages go (`history.extend`), what else is refreshed each step (a state
-layer, see below), when the loop stops, and what is traced. A chat system writes a
+layer, see below), when the loop stops, and what is kept. A chat system writes a
 different loop, one `step` per user message, perhaps; an experiment might stop on a
 condition of its environment.
 

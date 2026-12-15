@@ -63,8 +63,8 @@ string, that is sent instead. Reasoning goes back exactly as it sits in the wind
 to send less, change what the window holds.
 
 Reasoning blocks keep every field the provider sent, including ones protonous
-doesn't model, so they go back exactly as received. Stored messages are never
-changed, so traces always keep all reasoning. Models that
+doesn't model, so they go back exactly as received. Messages are never
+changed, so a history you keep holds all reasoning. Models that
 return encrypted reasoning round-trip fine but can't be read.
 
 ## Usage
@@ -82,9 +82,8 @@ provider reported in the stream's final chunk:
 | `cost` | what the request cost, in OpenRouter credits (USD) |
 
 A field the provider didn't report stays `None`. `Usage` objects add up field by
-field with `+`, so totals are `sum(usages, Usage())`; `Step.usage`,
-and the loaded `Trace.usage` / `SessionTrace.usage` do that for
-you.
+field with `+`, so totals are `sum(usages, Usage())`; `Step.usage` is
+one step's.
 
 In a loop the window is re-sent every step, so input grows with the run:
 `prompt_tokens` per step is the honest measure, and the sum over steps is what the

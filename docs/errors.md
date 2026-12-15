@@ -1,6 +1,6 @@
 # Errors
 
-Errors are raised where they happen and handled in one place.
+Errors are raised where they happen. protonous never catches them; your loop decides.
 
 ## The hierarchy
 
@@ -14,24 +14,18 @@ Everything protonous raises is a `ProtonousError` (`protonous.errors`):
 | `ToolDefinitionError` | duplicate tool names; a tool returning a non-`str` | |
 | `ToolError` | raised *by your tools* for a failure the model should see; becomes an `Error: ...` tool result instead of propagating | |
 | `ProviderError` | the provider returned an HTTP error, couldn't be reached, or a stream failed or ended early; has `status_code` | |
-| `SessionExistsError` | `Session.create` with an id the database already has | `FileExistsError` |
-| `NotASessionError` | no trace database at that path, or no session with that id | `FileNotFoundError` |
-| `TraceFormatError` | not a protonous trace database, a newer schema, or a step missing an object | `ValueError` |
 | `StreamIncompleteError` | a `ReplyStream`'s reply was asked for, but it was closed early or failed | |
 
 `ProviderError` wraps the SDK's exceptions, so code using protonous never imports
 `openai`. Its message is the provider's own error message; the SDK's raw rendering
 is deliberately dropped (and not chained), because it contains account identifiers
-(OpenRouter's `user_id`) that must not end up in traces.
+(OpenRouter's `user_id`) that must not end up in logs.
 
-## The one handler
+## Who handles them
 
-`with tracer.recording():` catches anything that escapes the block, including
-`KeyboardInterrupt` and `asyncio.CancelledError`. It records the failure on the run
-(its type, message and traceback, see [sessions](sessions.md#what-a-trace-holds)),
-then re-raises the exception unchanged. Wrap your
-agent loop in it. Nothing is swallowed, and nothing else in protonous catches
-exceptions.
+Nobody inside protonous: nothing is swallowed, and every exception reaches the code
+that called `model.call`, `model.step` or `model.stream`. Whether a failure is
+logged, retried or ends the run is the caller's loop, like everything else about it.
 
 ## The one deliberate exception
 

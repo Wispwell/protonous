@@ -104,8 +104,7 @@ which one it is:
   returned 404): raise `ToolError` with the message the agent should read. The
   agent gets it as the tool result and can adapt.
 - **A bug** (a `KeyError` in your code, a typo): don't catch it. Any exception
-  other than `ToolError` propagates out of `model.step`, fails the run, and is
-  recorded with its traceback by `tracer.recording()`. Bugs never reach the model
+  other than `ToolError` propagates out of `model.step` and fails the run. Bugs never reach the model
   disguised as world failures.
 
 ```python
