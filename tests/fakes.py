@@ -79,24 +79,13 @@ def model_for(client):
     return Model(client, OpenrouterConfig(model="x"))
 
 
-async def agent(model, window, history, tools=(), *, max_steps=10, tracer=None):
+async def agent(model, window, history, tools=(), *, max_steps=10):
     """The loop the docs show: step until the model answers without tools."""
     steps = []
-
-    async def _loop():
-        for _ in range(max_steps):
-            step = await model.step(window, tools)
-            steps.append(step)
-            if tracer is not None:
-                tracer.step(step)
-            history.extend(step.messages)
-            if not step.tool_results:
-                return "done"
-        return "max_steps"
-
-    if tracer is None:
-        return steps, await _loop()
-    with tracer.recording():
-        stop = await _loop()
-        tracer.end(stop)
-    return steps, stop
+    for _ in range(max_steps):
+        step = await model.step(window, tools)
+        steps.append(step)
+        history.extend(step.messages)
+        if not step.tool_results:
+            return steps, "done"
+    return steps, "max_steps"

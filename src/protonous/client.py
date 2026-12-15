@@ -85,7 +85,7 @@ def _request(config: OpenrouterConfig, tools: Sequence[ToolSpec] | None) -> dict
 def _provider_error(e: openai.APIError) -> ProviderError:
     """The provider's own error message, not the SDK's rendering of the raw response:
     that one includes account identifiers (OpenRouter's user_id), which must not end
-    up in traces. For the same reason callers raise this `from None`."""
+    up in logs. For the same reason callers raise this `from None`."""
     status = getattr(e, "status_code", None)
     body = e.body if isinstance(e.body, dict) else {}
     message = body.get("message") if isinstance(body.get("message"), str) else e.message

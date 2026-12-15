@@ -1,8 +1,8 @@
-"""protonous end to end: tools, layers, a model, a hand-written loop, a trace.
+"""protonous end to end: tools, layers, a model, a hand-written loop.
 
 The agent gets a small arithmetic task and a notepad. A state layer at the end of
 the window shows it the notepad's current contents, refreshed by the loop after
-every step. The run is traced into ./protonous.db, then loaded back and summarized.
+every step. The steps are kept in a list and summarized at the end.
 
     cp .env.example .env            # add OPENROUTER_API_KEY
     python examples/demo.py <model>   # e.g. a reasoning model with tool support
@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import sys
-from datetime import UTC, datetime
 from typing import Annotated
 
 from pydantic import Field
@@ -68,30 +67,23 @@ async def main(model_id: str) -> None:
 
     config = protonous.OpenrouterConfig(model=model_id, max_tokens=2048, reasoning_effort="low")
     model = protonous.Model(protonous.OpenrouterClient(protonous.get_settings()), config)
-    session_id = f"demo-{datetime.now(UTC):%Y%m%d-%H%M%S}"
-    session = protonous.Session.create(session_id, {"demo": "notepad"})
-    tracer = session.tracer(meta={"task": TASK})  # each step records its own request
 
     # -- the agent loop: ours to write ----------------------------------------------
+    steps: list[protonous.Step] = []  # each step carries the request it sent
     stop = "max_steps"
-    with tracer.recording():
-        for _ in range(10):
-            step = await model.step(window, tools)
-            tracer.step(step)
-            history.extend(step.messages)  # the step goes into history
-            state.add(notepad_state())  # and the notepad view is refreshed
-            if not step.tool_results:  # answered without tools: done
-                stop = "done"
-                break
-        tracer.end(stop)
-    session.close()
+    for _ in range(10):
+        step = await model.step(window, tools)
+        steps.append(step)
+        history.extend(step.messages)  # the step goes into history
+        state.add(notepad_state())  # and the notepad view is refreshed
+        if not step.tool_results:  # answered without tools: done
+            stop = "done"
+            break
 
-    # -- read the run back ------------------------------------------------------
-    trace = protonous.load_session(session.id).runs[tracer.id]
-    usage = trace.usage
-    print(f"{len(trace.steps)} step(s) · {usage.total_tokens} tokens · ${usage.cost or 0:.4f}")
-    print(f"answer: {trace.steps[-1].assistant.content}")
-    print(f"replay it with: protonous replay {session.id}")
+    # -- summarize ------------------------------------------------------------------
+    usage = sum((s.assistant.usage for s in steps if s.assistant.usage), protonous.Usage())
+    print(f"{len(steps)} step(s) · {usage.total_tokens} tokens · ${usage.cost or 0:.4f}")
+    print(f"answer: {steps[-1].assistant.content}")
     print(f"\nnotepad: {notepad}")
     print(f"stop reason: {stop}")
 

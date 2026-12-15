@@ -1,8 +1,7 @@
 """Every exception protonous raises. Catch `ProtonousError` to catch all of them.
 
-Raised wherever they happen; the one place that handles them is
-`Tracer.recording()`, which records the failure in the run's trace and re-raises
-it unchanged.
+Raised wherever they happen; protonous never catches its own errors. What to do
+with a failure is the caller's loop.
 """
 from __future__ import annotations
 
@@ -40,19 +39,6 @@ class ProviderError(ProtonousError):
     def __init__(self, message: str, status_code: int | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
-
-
-class SessionExistsError(ProtonousError, FileExistsError):
-    """Session.create with an id the database already has."""
-
-
-class NotASessionError(ProtonousError, FileNotFoundError):
-    """No trace database at that path, or no session with that id in it."""
-
-
-class TraceFormatError(ProtonousError, ValueError):
-    """A file that isn't a protonous trace database, one with a newer schema, or a
-    step referring to an object the database doesn't have."""
 
 
 class StreamIncompleteError(ProtonousError):
