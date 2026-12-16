@@ -1,7 +1,8 @@
 """Live model smokes — deselected by default.
 
-Run deliberately: `pytest -m model` with PROTONOUS_TEST_MODEL set and
-OPENROUTER_API_KEY in .env. Costs a fraction of a cent.
+Run deliberately: `pytest -m model` with OPENROUTER_API_KEY in .env, plus
+PROTONOUS_TEST_MODEL (a chat model) and/or PROTONOUS_TEST_DECISION_MODEL (a decision
+model); the tests for an unset one are skipped. Costs a fraction of a cent.
 """
 import os
 
@@ -14,10 +15,8 @@ from protonous.settings import get_settings
 
 MODEL = os.environ.get("PROTONOUS_TEST_MODEL")
 
-pytestmark = [
-    pytest.mark.model,
-    pytest.mark.skipif(not MODEL, reason="set PROTONOUS_TEST_MODEL to run live smokes"),
-]
+pytestmark = pytest.mark.model
+needs_model = pytest.mark.skipif(not MODEL, reason="set PROTONOUS_TEST_MODEL to run live smokes")
 
 
 def _client() -> OpenrouterClient:
@@ -40,6 +39,7 @@ def _config() -> OpenrouterConfig:
     )
 
 
+@needs_model
 async def test_live_complete():
     msg = await _client().complete(_ctx().view(), _config())
     assert msg.role is Role.ASSISTANT
@@ -50,12 +50,14 @@ async def test_live_complete():
     assert msg.provider_id
 
 
+@needs_model
 async def test_live_stream_collect():
     msg = await collect(_client().stream(_ctx().view(), _config()))
     assert msg.role is Role.ASSISTANT
     assert msg.content and msg.content.strip()
 
 
+@needs_model
 async def test_live_loop_uses_a_tool():
     from protonous.layers import SlidingWindowLayer
     from protonous.model import Model
@@ -84,6 +86,7 @@ async def test_live_loop_uses_a_tool():
     assert "42" in (steps[-1].assistant.content or "")
 
 
+@needs_model
 async def test_live_stream_chunks_and_early_close():
     from protonous.errors import StreamIncompleteError
     from protonous.model import Model
@@ -104,3 +107,51 @@ async def test_live_stream_chunks_and_early_close():
         raise AssertionError("an early-closed stream must not have a reply")
     except StreamIncompleteError:
         pass
+
+
+DECISION_MODEL = os.environ.get("PROTONOUS_TEST_DECISION_MODEL")
+
+
+@pytest.mark.skipif(
+    not DECISION_MODEL, reason="set PROTONOUS_TEST_DECISION_MODEL to run the decision smoke"
+)
+async def test_live_decision_over_a_window():
+    from protonous.decisions import (
+        Choice,
+        ChoiceAnswer,
+        DecisionConfig,
+        Noul,
+        NoulAnswer,
+        Score,
+        ScoreAnswer,
+    )
+    from protonous.model import DecisionModel
+
+    window = ContextWindow(
+        layers=[
+            StaticLayer([Message(role=Role.SYSTEM, content="You steer a robot in a corridor.")]),
+            StaticLayer([Message(role=Role.USER, content="A wall is 1 m ahead; a door is on the left.")]),
+        ]
+    )
+    dm = DecisionModel(
+        _client(),
+        DecisionConfig(model=DECISION_MODEL, extra_body={"provider": {"data_collection": "deny"}}),
+    )
+    decision = await dm.decide(
+        window,
+        {
+            "move": Choice(
+                instructions="The next move.",
+                criteria={"LEFT": "through the door", "FORWARD": "straight ahead"},
+            ),
+            "risk": Score(instructions="Risk of going forward.", levels=("low", "mid", "high")),
+            "blocked": Noul(instructions="Is the way straight ahead blocked?"),
+        },
+    )
+    move, risk, blocked = (decision.answers[n] for n in ("move", "risk", "blocked"))
+    assert isinstance(move, ChoiceAnswer) and move.choice in ("LEFT", "FORWARD")
+    assert abs(sum(move.probabilities.values()) - 1) < 1e-3
+    assert isinstance(risk, ScoreAnswer) and set(risk.probabilities) == {"low", "mid", "high"}
+    assert 0 <= risk.score <= 2
+    assert isinstance(blocked, NoulAnswer) and 0 <= blocked.noul <= 1
+    assert decision.usage.prompt_tokens and decision.model and decision.provider_id

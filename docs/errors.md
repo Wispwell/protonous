@@ -8,12 +8,12 @@ Everything protonous raises is a `ProtonousError` (`protonous.errors`):
 
 | Error | Raised when | Also a |
 |---|---|---|
-| `ConfigurationError` | an argument makes no sense: bad window size, foreign layer | `ValueError` |
+| `ConfigurationError` | an argument makes no sense: bad window size, foreign layer, invalid decision questions | `ValueError` |
 | `LayerError` | a message is added to a layer that refuses it | |
 | `ToolPairingError` | the window holds a tool call without its result, or the reverse | |
 | `ToolDefinitionError` | duplicate tool names; a tool returning a non-`str` | |
 | `ToolError` | raised *by your tools* for a failure the model should see; becomes an `Error: ...` tool result instead of propagating | |
-| `ProviderError` | the provider returned an HTTP error, couldn't be reached, or a stream failed or ended early; has `status_code` | |
+| `ProviderError` | the provider returned an HTTP error, couldn't be reached, or a stream failed or ended early, or a decision response lacks an answer; has `status_code` | |
 | `StreamIncompleteError` | a `ReplyStream`'s reply was asked for, but it was closed early or failed | |
 
 `ProviderError` wraps the SDK's exceptions, so code using protonous never imports
@@ -24,7 +24,7 @@ is deliberately dropped (and not chained), because it contains account identifie
 ## Who handles them
 
 Nobody inside protonous: nothing is swallowed, and every exception reaches the code
-that called `model.call`, `model.step` or `model.stream`. Whether a failure is
+that called `model.call`, `model.step`, `model.stream` or `decision_model.decide`. Whether a failure is
 logged, retried or ends the run is the caller's loop, like everything else about it.
 
 ## The one deliberate exception

@@ -23,6 +23,19 @@ from .context import (
     Usage,
     check_pairing,
 )
+from .decisions import (
+    Answer,
+    Choice,
+    ChoiceAnswer,
+    Decision,
+    DecisionConfig,
+    DecisionRequest,
+    Noul,
+    NoulAnswer,
+    Question,
+    Score,
+    ScoreAnswer,
+)
 from .errors import (
     ConfigurationError,
     LayerError,
@@ -34,28 +47,40 @@ from .errors import (
     ToolPairingError,
 )
 from .layers import ContextWindow, Layer, SingleMessageLayer, SlidingWindowLayer, StaticLayer
-from .model import Model, ReplyStream, Request, Step
+from .model import DecisionModel, Model, ReplyStream, Request, Step
 from .settings import Settings, get_settings
 from .tools import Tool, Toolbox, run_tools, tool
 
 __version__ = "0.3.0"
 
 __all__ = [
+    "Answer",
+    "Choice",
+    "ChoiceAnswer",
     "ConfigurationError",
     "ContextWindow",
+    "Decision",
+    "DecisionConfig",
+    "DecisionModel",
+    "DecisionRequest",
     "Layer",
     "LayerError",
     "Message",
     "MessageChunk",
     "Model",
+    "Noul",
+    "NoulAnswer",
     "OpenrouterClient",
     "OpenrouterConfig",
     "ProtonousError",
     "ProviderError",
+    "Question",
     "ReasoningDetail",
     "ReplyStream",
     "Request",
     "Role",
+    "Score",
+    "ScoreAnswer",
     "Settings",
     "SingleMessageLayer",
     "SlidingWindowLayer",

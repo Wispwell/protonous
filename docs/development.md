@@ -30,6 +30,12 @@ Live smokes call a real model and are deselected by default:
 PROTONOUS_TEST_MODEL='<model-id>' pytest -m model
 ```
 
+The decision-model smoke needs its own model id (a decision model, e.g. `liquid/d1.3`):
+
+```bash
+PROTONOUS_TEST_DECISION_MODEL='<decision-model-id>' pytest -m model
+```
+
 Quote the model id: OpenRouter's alias ids start with `~`, which an unquoted shell
 expands as a home directory.
 
@@ -44,11 +50,14 @@ src/protonous/
   normalizers.py  the only code that speaks the OpenAI/OpenRouter wire format
   client.py       OpenrouterClient, OpenrouterConfig
   tools.py        Toolbox, tool (decorator), Tool, run_tools, by_name, execute
-  model.py        Model (call, step, stream), ReplyStream, Request, Step
+  decisions.py    DecisionConfig, Choice, Score, Noul, their answers, DecisionRequest,
+                  Decision, check_questions
+  model.py        Model (call, step, stream), ReplyStream, Request, Step, DecisionModel
   errors.py       ProtonousError and subclasses
   settings.py     connection secrets from .env
 examples/
-  demo.py         everything end to end
+  demo.py         everything end to end (plus a System 1 judge, given a decision model)
+  decision_loop.py  a decision model as the policy of a hand-written loop
 docs/             this wiki
 ```
 

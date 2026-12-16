@@ -8,6 +8,10 @@ The client is agent-agnostic: it takes messages (plus optional ToolSpecs, which 
 declares but never executes) and returns our Message / MessageChunk. All provider-shaped mapping lives in normalizers. Folding a stream is
 the caller's job (via MessageChunk `+`); `collect()` is the convenience for when
 per-chunk access isn't needed.
+
+`decide()` is the one non-streaming call: a System 1 decision model answers typed
+questions about a state (`POST /decisions`). It goes through the same SDK client, so
+auth, base URL, retries and error mapping are shared.
 """
 from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from typing import Any, Literal, cast
@@ -18,8 +22,15 @@ from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel
 
 from .context import Message, MessageChunk, ToolSpec
+from .decisions import Decision, DecisionRequest
 from .errors import ProviderError
-from .normalizers import normalize_chunk, normalize_in, normalize_tools
+from .normalizers import (
+    normalize_chunk,
+    normalize_decision,
+    normalize_decision_request,
+    normalize_in,
+    normalize_tools,
+)
 from .settings import Settings
 
 _STD_PARAMS = (
@@ -162,6 +173,16 @@ class OpenrouterClient:
             yield chunk
         if not finished:
             raise ProviderError("stream ended before the response finished")
+
+    async def decide(self, request: DecisionRequest) -> Decision:
+        """One decision call: the request's questions about its state, answered."""
+        try:
+            raw = await self._client.post(
+                "/decisions", body=normalize_decision_request(request), cast_to=object
+            )
+        except openai.APIError as e:
+            raise _provider_error(e) from None
+        return normalize_decision(raw, request)
 
 
 async def collect(stream: AsyncIterator[MessageChunk]) -> Message:

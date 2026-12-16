@@ -15,17 +15,26 @@ the caller's loop. The window is read once, when the stream is created; that vie
 what gets sent, and what the Request records. The only check is on the request
 itself: tool calls in it must be paired with their results (ToolPairingError
 otherwise).
+
+A System 1 decision model answers typed questions about the same window, in one
+non-generating pass:
+
+    dm = DecisionModel(OpenrouterClient(get_settings()), DecisionConfig(model="..."))
+    decision = await dm.decide(window, {"move": Choice(...), "safe": Noul(...)})
+    decision.answers["move"].probabilities
 """
 from __future__ import annotations
 
-from collections.abc import Sequence
+import copy
+from collections.abc import Mapping, Sequence
 from types import TracebackType
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict
 
 from .client import OpenrouterClient, OpenrouterConfig
 from .context import Message, MessageChunk, ToolSpec, Usage, check_pairing
+from .decisions import Decision, DecisionConfig, DecisionRequest, Question, check_questions
 from .errors import StreamIncompleteError
 from .layers import ContextWindow
 from .tools import Tool, run_tools
@@ -172,3 +181,36 @@ class ReplyStream:
         tb: TracebackType | None,
     ) -> None:
         await self.aclose()
+
+
+class DecisionModel:
+    """A System 1 decision model to call (the client) and how (the config)."""
+
+    def __init__(self, client: OpenrouterClient, config: DecisionConfig) -> None:
+        self.client = client
+        self.config = config
+
+    async def decide(
+        self,
+        state: ContextWindow | str | Mapping[str, Any],
+        questions: Mapping[str, Question],
+    ) -> Decision:
+        """Answer every question about `state` in one call. A window is read once,
+        now, and sent as its messages (see normalizers.normalize_state); a string or
+        a JSON object is sent as-is. Like `Model`, it never touches the window."""
+        check_questions(questions)
+        request = DecisionRequest(
+            state=_state(state),
+            # deep copies: later edits to the state or questions don't reach the record
+            questions={name: q.model_copy(deep=True) for name, q in questions.items()},
+            config=self.config.model_copy(deep=True),  # later config edits don't reach it
+        )
+        return await self.client.decide(request)
+
+
+def _state(
+    state: ContextWindow | str | Mapping[str, Any],
+) -> str | dict[str, Any] | tuple[Message, ...]:
+    if isinstance(state, ContextWindow):
+        return tuple(state.view())
+    return state if isinstance(state, str) else copy.deepcopy(dict(state))

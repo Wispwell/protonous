@@ -2,10 +2,12 @@
 
 The agent gets a small arithmetic task and a notepad. A state layer at the end of
 the window shows it the notepad's current contents, refreshed by the loop after
-every step. The steps are kept in a list and summarized at the end.
+every step. The steps are kept in a list and summarized at the end. Given a decision
+model too, a System 1 model then judges the same window in one non-generating call.
 
     cp .env.example .env            # add OPENROUTER_API_KEY
     python examples/demo.py <model>   # e.g. a reasoning model with tool support
+    python examples/demo.py <model> <decision-model>   # e.g. liquid/d1.3
 """
 from __future__ import annotations
 
@@ -56,7 +58,7 @@ def notepad_state() -> protonous.Message:
     return protonous.Message(role=protonous.Role.SYSTEM, content=f"Notepad contents:\n{lines}")
 
 
-async def main(model_id: str) -> None:
+async def main(model_id: str, decision_model_id: str | None = None) -> None:
     history = protonous.SlidingWindowLayer()
     history.add(protonous.Message(role=protonous.Role.USER, content=TASK))
     # last, so refreshing it never invalidates the cached prefix
@@ -66,7 +68,8 @@ async def main(model_id: str) -> None:
     window = protonous.ContextWindow(layers=[protonous.StaticLayer([system]), history, state])
 
     config = protonous.OpenrouterConfig(model=model_id, max_tokens=2048, reasoning_effort="low")
-    model = protonous.Model(protonous.OpenrouterClient(protonous.get_settings()), config)
+    client = protonous.OpenrouterClient(protonous.get_settings())
+    model = protonous.Model(client, config)
 
     # -- the agent loop: ours to write ----------------------------------------------
     steps: list[protonous.Step] = []  # each step carries the request it sent
@@ -87,8 +90,29 @@ async def main(model_id: str) -> None:
     print(f"\nnotepad: {notepad}")
     print(f"stop reason: {stop}")
 
+    # -- System 1: a decision model judges the same window ---------------------------
+    if decision_model_id is None:
+        return
+    judge = protonous.DecisionModel(client, protonous.DecisionConfig(model=decision_model_id))
+    decision = await judge.decide(
+        window,
+        {
+            "done": protonous.Noul(instructions="Has the assistant fully completed the task?"),
+            "grounding": protonous.Score(
+                instructions="How well do the tool results support the final answer?",
+                levels=("weak", "partial", "strong"),
+            ),
+        },
+    )
+    done, grounding = decision.answers["done"], decision.answers["grounding"]
+    assert isinstance(done, protonous.NoulAnswer)
+    assert isinstance(grounding, protonous.ScoreAnswer)
+    print(f"\nSystem 1 ({decision.model}) · ${decision.usage.cost or 0:.6f}")
+    print(f"done: p(yes) = {done.noul:.2f}")
+    print(f"grounding: {grounding.probabilities}")
+
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("usage: python examples/demo.py <openrouter-model-id>")
-    asyncio.run(main(sys.argv[1]))
+    if len(sys.argv) not in (2, 3):
+        sys.exit("usage: python examples/demo.py <openrouter-model-id> [<decision-model-id>]")
+    asyncio.run(main(*sys.argv[1:]))

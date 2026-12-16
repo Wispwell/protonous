@@ -45,6 +45,9 @@ print(step.assistant.content)                # (17 + 25) * 3 = **126**
   exactly as received.
 - **Usage per turn**: the provider-reported tokens and cost of every step; usages add
   up with `+`.
+- **System 1 decision models**: `DecisionModel.decide(window, questions)` answers
+  typed questions (`Choice`, `Score`, `Noul`) about the same window in one
+  non-generating call, with a probability for every option.
 - **Nothing hidden, nothing kept for you**: each `Step` carries the exact request it
   sent. What to log, store or trace is up to the project using protonous.
 
@@ -53,10 +56,12 @@ print(step.assistant.content)                # (17 + 25) * 3 = **126**
 - [Context](docs/context.md): messages, layers, the window, reasoning
 - [Tools](docs/tools.md): defining tools, what the model sees when they fail
 - [Model and the agent loop](docs/model.md): `call`, `step`, `stream`, writing the loop, caching
+- [Decision models](docs/decisions.md): System 1 questions, answers, the window as state
 - [Errors](docs/errors.md): the hierarchy, and who handles what
 - [Development](docs/development.md): setup, tests, layout, conventions
 
-`examples/demo.py` runs everything end to end.
+`examples/demo.py` runs everything end to end; `examples/decision_loop.py` runs a
+decision model as the policy of a loop.
 
 ## License
 
