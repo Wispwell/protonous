@@ -51,7 +51,7 @@ from .model import DecisionModel, Model, ReplyStream, Request, Step
 from .settings import Settings, get_settings
 from .tools import Tool, Toolbox, run_tools, tool
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 __all__ = [
     "Answer",
